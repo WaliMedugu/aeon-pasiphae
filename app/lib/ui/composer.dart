@@ -57,7 +57,7 @@ class Composer extends StatefulWidget {
 }
 
 class ComposerState extends State<Composer> {
-  static const _silence = Duration(seconds: 5);
+  static const _silence = Duration(seconds: 4);
 
   bool _listening = false;
   double _level = 0;
@@ -123,7 +123,7 @@ class ComposerState extends State<Composer> {
     setState(() => _listening = true);
     widget.onListening?.call(true);
 
-    // Nothing heard at all in 5 s: stop, so the mic never just hangs open.
+    // Nothing heard at all in 4 s: stop, so the mic never just hangs open.
     _silenceTimer?.cancel();
     _silenceTimer = Timer(_silence, () {
       if (_listening && segment.isEmpty && kept.isEmpty) {

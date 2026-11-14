@@ -21,10 +21,18 @@ class Voice {
   Voice._() {
     // A call coming in (or another app taking the audio) ends the take at once.
     const MethodChannel('pasiphae/core').setMethodCallHandler((call) async {
-      if (call.method == 'audioFocusLost') {
-        final i = _onInterrupted;
-        _onInterrupted = null;
-        i?.call();
+      // Only a real call ends the take: other apps (and the recorder itself)
+      // nudge audio focus all the time.
+      if (call.method == 'audioFocusLost' && _onInterrupted != null) {
+        var inCall = false;
+        try {
+          inCall = (await _core.audioState()).inCall;
+        } catch (_) {}
+        if (inCall) {
+          final i = _onInterrupted;
+          _onInterrupted = null;
+          i?.call();
+        }
       }
       return null;
     });
@@ -167,6 +175,9 @@ class _CloudVoice implements _Engine {
         // Raw audio: speech models hear better without the phone's gain and
         // noise filters smearing consonants. Echo cancel stays (Pasiphae may speak).
         echoCancel: true,
+        // Pasiphae holds audio focus itself; the recorder grabbing it too made
+        // the two fight and cut the mic off the moment it opened.
+        audioInterruption: AudioInterruptionMode.none,
       ));
       final pending = BytesBuilder(copy: false);
       _mic = stream.listen((chunk) {

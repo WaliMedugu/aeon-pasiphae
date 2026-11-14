@@ -16,10 +16,10 @@ export async function handleVoice(request: Request, env: Env): Promise<Response>
   if (!user) return new Response("Sign in again.", { status: 401 });
 
   // Flux end-of-turn: the most certainty it allows, so a thinking pause doesn't
-  // end your turn; still ends 6 s after you stop if it can't tell.
+  // end your turn; still ends 4 s after you stop if it can't tell.
   const ai = (await env.AI.run(
     "@cf/deepgram/flux",
-    { encoding: "linear16", sample_rate: "16000", eot_threshold: "0.9", eot_timeout_ms: "6000", keyterm: "Pasiphae" },
+    { encoding: "linear16", sample_rate: "16000", eot_threshold: "0.9", eot_timeout_ms: "4000", keyterm: "Pasiphae" },
     { websocket: true },
   )) as unknown as Response;
   const flux = ai.webSocket;
