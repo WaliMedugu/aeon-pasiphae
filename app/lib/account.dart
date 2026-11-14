@@ -12,10 +12,6 @@ import 'core_api.dart';
 /// relay instead (pair link), and the app then runs without accounts.
 const defaultRelay = 'https://pasiphae-relay.pasiphae-relay.workers.dev';
 
-/// Where Google sign-in returns to (AndroidManifest has the intent filter;
-/// Supabase's Redirect URLs must list it).
-const loginCallback = 'pasiphae://login-callback';
-
 /// Public settings the server hands out at `/config`.
 class ServerConfig {
   const ServerConfig({required this.relay, required this.hosted, this.supabaseUrl, this.supabaseKey, this.googleClientId, required this.mcpUrl, required this.assistant});
@@ -168,14 +164,6 @@ class Account {
 
   /// Google sign-in is offered when the server has a Google client set up.
   bool get google => hosted && config?.googleClientId != null;
-
-  /// Emails a sign-in link (and a code, when the email template carries one).
-  /// The link opens Pasiphae on this phone and signs in by itself (PKCE).
-  Future<void> sendCode(String email) =>
-      _auth!.signInWithOtp(email: email.trim(), shouldCreateUser: true, emailRedirectTo: loginCallback);
-
-  Future<void> verifyCode(String email, String code) =>
-      _auth!.verifyOTP(type: OtpType.email, email: email.trim(), token: code.trim());
 
   bool _googleReady = false;
 

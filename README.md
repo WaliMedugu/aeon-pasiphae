@@ -67,22 +67,20 @@ The same relay can serve many people. Set two public values and it switches from
 
 | Setting | What it does |
 |---|---|
-| `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY` (vars) | Accounts on. People sign in in the app with an emailed code or Google; the phone joins their account. |
+| `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY` (vars) | Accounts on. People sign in in the app with Google (one tap); the phone joins their account. |
 | `GOOGLE_CLIENT_ID` (var) | One-tap "Continue with Google" in the app (Google's own account sheet, no browser). Needs Google turned on in Supabase with this client ID. |
 | `ANTHROPIC_API_KEY` (secret) | Turns on **Ask**, the built-in assistant, for people without their own Claude. |
 | `ASSISTANT_MODEL` / `ASSISTANT_EFFORT` / `ASSISTANT_DAILY_LIMIT` | Defaults: `claude-sonnet-5-5`, `low`, `40` requests per person per day. |
 
 Set the API key yourself: `npx wrangler secret put ANTHROPIC_API_KEY` (it never goes in a file).
 
-In Supabase: set Site URL and a Redirect URL to `pasiphae://login-callback` (the emailed
-sign-in link then opens the app). For Google, create a Web and an Android OAuth client
-(package name + release SHA-1) in Google Cloud, publish the consent screen, and enable
-Google in Supabase with the web client ID (no secret needed for native sign-in).
-Supabase's built-in email is for testing only; add your own SMTP sender before launch.
+Sign-in is Google only (Supabase's Email provider is off). In Google Cloud, create a Web and
+an Android OAuth client (package name + release SHA-1) and publish the consent screen; in
+Supabase, enable Google with the web client ID (no secret needed for native sign-in).
 
 What changes for people:
 
-- **Setup is one flow in the app:** Welcome › Sign in › three permission taps › choose the brain. No relay, no tokens, no links.
+- **Setup is one flow in the app:** Welcome › Continue with Google › three permission taps › choose the brain. No relay, no tokens, no links.
 - **Their own Claude:** paste `https://<relay>/mcp` as a custom connector. The sign-in page asks for their email, shows a
   2-digit number, and their phone asks them to approve only if the numbers match.
 - **Ask tab:** type what you want; the assistant uses the same phone tools Claude gets over MCP and streams each step.

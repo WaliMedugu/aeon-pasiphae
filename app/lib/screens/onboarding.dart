@@ -227,14 +227,11 @@ class _AccountStep extends StatefulWidget {
 }
 
 class _AccountStepState extends State<_AccountStep> {
-  final _email = TextEditingController();
-  final _code = TextEditingController();
-  bool _codeSent = false;
   bool _busy = false;
   bool _linking = false;
 
-  /// Linked during this visit: later auth events (token refresh, the link
-  /// arriving twice) must not re-pair, which would reset the phone's key.
+  /// Linked during this visit: later auth events (token refresh) must not
+  /// re-pair, which would reset the phone's key.
   bool _linkDone = false;
   bool _reaching = false;
   String? _error;
@@ -249,7 +246,6 @@ class _AccountStepState extends State<_AccountStep> {
   void initState() {
     super.initState();
     if (_acct.config == null) _retry();
-    // Google sign-in finishes in the browser and comes back through a link.
     _sub = _acct.changes.listen((_) {
       if (_acct.signedIn && !_linking && !_linked) _link();
     });
@@ -259,8 +255,6 @@ class _AccountStepState extends State<_AccountStep> {
   @override
   void dispose() {
     _sub?.cancel();
-    _email.dispose();
-    _code.dispose();
     super.dispose();
   }
 
@@ -270,55 +264,23 @@ class _AccountStepState extends State<_AccountStep> {
     if (mounted) setState(() => _reaching = false);
   }
 
-  Future<void> _run(Future<void> Function() f) async {
+  /// Google's account sheet, then link this phone to the account.
+  Future<void> _google() async {
     setState(() {
       _busy = true;
       _error = null;
     });
-    try {
-      await f();
-    } on AuthException catch (e) {
-      _error = _friendly(e.message);
-    } catch (e) {
-      _error = 'Couldn’t reach Pasiphae. Check your connection.';
-    }
-    if (mounted) setState(() => _busy = false);
-  }
-
-  /// Supabase's wording, in plain words for the step you're on.
-  String _friendly(String m) {
-    final l = m.toLowerCase();
-    if (l.contains('rate') || l.contains('seconds') || l.contains('too many')) return 'Too many tries. Wait a minute, then try again.';
-    if (!_codeSent) {
-      if (l.contains('not authorized')) return 'Email sign-up is invite-only during the beta for now. Try again soon.';
-      if (l.contains('email')) return 'That email address doesn’t look right. Check it and try again.';
-      return m;
-    }
-    if (l.contains('expired') || l.contains('invalid') || l.contains('token')) return 'That code didn’t work. Check it, or send a new one.';
-    return m;
-  }
-
-  Future<void> _sendCode() async {
-    final email = _email.text.trim();
-    if (!email.contains('@') || !email.contains('.')) {
-      setState(() => _error = 'Enter your email address.');
-      return;
-    }
-    await _run(() => _acct.sendCode(email));
-    if (_error == null && mounted) setState(() => _codeSent = true);
-  }
-
-  /// Google: on success the account listener links the phone and moves on.
-  Future<void> _google() async {
     var signedIn = false;
-    await _run(() async => signedIn = await _acct.signInWithGoogle());
+    try {
+      signedIn = await _acct.signInWithGoogle();
+    } on AuthException catch (e) {
+      _error = e.message;
+    } catch (e) {
+      _error = 'Couldn’t reach Google. Check your connection and try again.';
+    }
+    if (!mounted) return;
+    setState(() => _busy = false);
     if (signedIn && _error == null) await _link();
-  }
-
-  Future<void> _verify() async {
-    if (_busy) return;
-    await _run(() => _acct.verifyCode(_email.text, _code.text));
-    if (_error == null) await _link();
   }
 
   Future<void> _link() async {
@@ -412,86 +374,48 @@ class _AccountStepState extends State<_AccountStep> {
     }
 
     return _Page(
+      button: _GoogleButton(busy: _busy, onPressed: _acct.google ? _google : null),
       children: [
-        const SizedBox(height: 18),
-        Text(_codeSent ? 'Check your email' : 'Create your account', style: t.headlineMedium),
+        const SizedBox(height: 40),
+        const Center(child: PresenceOrb(state: OrbState.ready, size: 170)),
         const SizedBox(height: 8),
+        Text('Sign in', style: t.headlineMedium, textAlign: TextAlign.center),
+        const SizedBox(height: 10),
         Text(
-          _codeSent
-              ? 'We emailed ${_email.text.trim()}. Open it on this phone and tap the link, or type the code if it shows one.'
-              : 'Free while Pasiphae is in beta. No password: we email you a sign-in link.',
+          _acct.google
+              ? 'One tap with your Google account. Free while Pasiphae is in beta.'
+              : 'Sign-in isn’t available on this server right now. Try again soon.',
           style: t.bodyLarge,
+          textAlign: TextAlign.center,
         ),
-        const SizedBox(height: 26),
-        if (!_codeSent) ...[
-          TextField(
-            controller: _email,
-            keyboardType: TextInputType.emailAddress,
-            autofillHints: const [AutofillHints.email],
-            textInputAction: TextInputAction.send,
-            onSubmitted: (_) => _sendCode(),
-            style: const TextStyle(color: Orbit.ink, fontSize: 17),
-            decoration: const InputDecoration(hintText: 'you@example.com', prefixIcon: Icon(Icons.alternate_email_rounded, color: Orbit.inkFaint)),
-          ),
-          const SizedBox(height: 14),
-          FilledButton(onPressed: _busy ? null : _sendCode, child: _busy ? const _Spinner() : const Text('Email me a sign-in link')),
-          if (_acct.google) ...[
-            const SizedBox(height: 18),
-            const _OrLine(),
-            const SizedBox(height: 18),
-            OutlinedButton.icon(
-              onPressed: _busy ? null : _google,
-              style: OutlinedButton.styleFrom(
-                minimumSize: const Size.fromHeight(54),
-                foregroundColor: Orbit.ink,
-                side: const BorderSide(color: Orbit.hairline),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(Orbit.radius)),
-              ),
-              icon: const Text('G', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 18, color: Orbit.ink)),
-              label: const Text('Continue with Google', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
-            ),
-          ],
-        ] else ...[
-          TextField(
-            controller: _code,
-            autofocus: true,
-            keyboardType: TextInputType.number,
-            autofillHints: const [AutofillHints.oneTimeCode],
-            inputFormatters: [FilteringTextInputFormatter.digitsOnly, LengthLimitingTextInputFormatter(10)],
-            textAlign: TextAlign.center,
-            onChanged: (v) {
-              if (v.length == 6) _verify();
-            },
-            onSubmitted: (_) => _verify(),
-            style: const TextStyle(color: Orbit.ink, fontSize: 30, letterSpacing: 12, fontFamily: Orbit.mono),
-            decoration: const InputDecoration(hintText: '······'),
-          ),
-          const SizedBox(height: 14),
-          FilledButton(onPressed: _busy ? null : _verify, child: _busy ? const _Spinner() : const Text('Sign in')),
-          const SizedBox(height: 6),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              TextButton(
-                onPressed: () => setState(() {
-                  _codeSent = false;
-                  _code.clear();
-                  _error = null;
-                }),
-                child: const Text('Change email'),
-              ),
-              TextButton(onPressed: _busy ? null : _sendCode, child: const Text('Send a new code')),
-            ],
-          ),
-        ],
         if (_error != null) ...[
-          const SizedBox(height: 12),
-          Text(_error!, style: t.bodyMedium?.copyWith(color: Orbit.rose)),
-          if (_acct.signedIn) TextButton(onPressed: _link, child: const Text('Try linking again')),
+          const SizedBox(height: 16),
+          Text(_error!, style: t.bodyMedium?.copyWith(color: Orbit.rose), textAlign: TextAlign.center),
+          if (_acct.signedIn) Center(child: TextButton(onPressed: _link, child: const Text('Try linking again'))),
         ],
         const SizedBox(height: 28),
         Center(child: _OwnRelayButton(api: widget.api, onPaired: widget.onNext)),
       ],
+    );
+  }
+}
+
+/// "Continue with Google": white, like Google's own button, so people trust it.
+class _GoogleButton extends StatelessWidget {
+  const _GoogleButton({required this.busy, required this.onPressed});
+
+  final bool busy;
+  final VoidCallback? onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    return FilledButton.icon(
+      onPressed: busy ? null : onPressed,
+      style: FilledButton.styleFrom(backgroundColor: Colors.white, foregroundColor: const Color(0xFF1F1F1F)),
+      icon: busy
+          ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2.4, color: Color(0xFF1F1F1F)))
+          : const Text('G', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 19, color: Color(0xFF4285F4))),
+      label: const Text('Continue with Google'),
     );
   }
 }
@@ -515,29 +439,6 @@ class _OwnRelayButton extends StatelessWidget {
         ? FilledButton(onPressed: pair, child: const Text('Pair with a link'))
         : TextButton(onPressed: pair, child: const Text('I run my own relay', style: TextStyle(color: Orbit.inkFaint)));
   }
-}
-
-class _OrLine extends StatelessWidget {
-  const _OrLine();
-
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      children: [
-        const Expanded(child: Divider()),
-        Padding(padding: const EdgeInsets.symmetric(horizontal: 12), child: Text('or', style: Theme.of(context).textTheme.bodySmall)),
-        const Expanded(child: Divider()),
-      ],
-    );
-  }
-}
-
-class _Spinner extends StatelessWidget {
-  const _Spinner();
-
-  @override
-  Widget build(BuildContext context) =>
-      const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2.4, color: Orbit.space));
 }
 
 // ───────────────────────────── permissions ─────────────────────────────

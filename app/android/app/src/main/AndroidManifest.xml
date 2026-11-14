@@ -44,13 +44,6 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="pasiphae" android:host="pair" />
             </intent-filter>
-            <!-- pasiphae://login-callback: Google sign-in returns here (Supabase PKCE). -->
-            <intent-filter>
-                <action android:name="android.intent.action.VIEW" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="pasiphae" android:host="login-callback" />
-            </intent-filter>
         </activity>
 
         <!-- On-phone yes/no for sign-ins and sends. Native, works without the Flutter UI. -->
