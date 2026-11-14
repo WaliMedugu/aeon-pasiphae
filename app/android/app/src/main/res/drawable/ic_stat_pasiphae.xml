@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Status-bar icon: a crescent (Pasiphae is a moon of Jupiter). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M14.5,2.5c-5.25,0 -9.5,4.25 -9.5,9.5s4.25,9.5 9.5,9.5c1.6,0 3.1,-0.39 4.42,-1.09C15.04,19.39 12.5,15.99 12.5,12s2.54,-7.39 6.42,-8.41C17.6,2.89 16.1,2.5 14.5,2.5z" />
+</vector>

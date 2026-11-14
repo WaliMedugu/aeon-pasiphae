@@ -1,0 +1,18 @@
+{
+  // Pasiphae relay: Claude (claude.ai, Claude mobile, Claude Code) ⇄ this Worker ⇄ your phone.
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "pasiphae-relay",
+  "main": "src/index.ts",
+  "compatibility_date": "2025-09-01",
+  "observability": { "enabled": true },
+
+  // OAuth grants, clients and tokens (managed by @cloudflare/workers-oauth-provider).
+  // `npm run setup` creates the namespace and writes its id here on first deploy.
+  "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "00000000000000000000000000000000" }],
+
+  // One PhoneHub per owner: holds the phone's WebSocket, routes tool calls, keeps approvals.
+  "durable_objects": { "bindings": [{ "name": "PHONE_HUB", "class_name": "PhoneHub" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["PhoneHub"] }]
+
+  // Secret (never in this file): PAIRING_TOKEN, set by `npm run setup`.
+}

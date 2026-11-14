@@ -1,0 +1,5 @@
+{
+  "steps": [
+    { "open_app": { "app": "com.whatsapp", "fresh": true }, "expect": { "in_app": "com.whatsapp" } }
+  ]
+}

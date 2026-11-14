@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="accessibility_description">Lets Claude see and use your phone when you ask it to. Pasiphae only takes commands from your own paired Claude, and you can stop it at any time.</string>
+</resources>

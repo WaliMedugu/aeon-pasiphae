@@ -1,0 +1,2 @@
+# Built APKs (rebuild with: cd app && flutter build apk --release)
+dist/*.apk

@@ -1,0 +1,11 @@
+{
+  "steps": [
+    { "key": "home" },
+    { "open_app": "com.android.settings", "expect": { "in_app": "com.android.settings" } },
+    { "scroll": { "dir": "down", "until": "About phone" } },
+    { "tap": "About phone", "expect": { "has_text": "Model" } },
+    { "key": "back", "expect": { "has_text": "About phone" } },
+    { "scroll": { "dir": "up", "max": 8 } },
+    { "key": "home" }
+  ]
+}

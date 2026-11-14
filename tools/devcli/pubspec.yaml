@@ -1,0 +1,9 @@
+name: pasiphae_devcli
+description: Drive a Pasiphae phone from your PC over ADB (Phase 0, no cloud).
+publish_to: none
+
+environment:
+  sdk: ^3.9.0
+
+executables:
+  pasiphae: pasiphae

@@ -1,0 +1,124 @@
+# Pasiphae
+
+Lets **your** Claude use **your** Android phone, from anywhere: claude.ai, the Claude mobile app, or Claude Code.
+Fast (it reads the screen as text in milliseconds and acts in batches) and private (only you can connect, and every
+rule is enforced on the phone itself).
+
+```
+Claude (web · mobile · Claude Code) ──HTTPS/MCP──▶ your relay (Cloudflare Worker) ◀──WebSocket── Pasiphae on your phone
+```
+
+Design and reasoning: [docs/DESIGN.md](docs/DESIGN.md).
+
+---
+
+## Set up (about 10 minutes, once)
+
+### 1. Install the app on your phone
+
+Phone: Settings › About phone › tap *Build number* 7× → Developer options › **USB debugging** on. Connect it, then:
+
+```bash
+adb install -r dist/Pasiphae.apk
+```
+
+(Or from source: `cd app && flutter run --release`.)
+
+Open **Pasiphae**. The Home screen walks you through:
+
+1. **Turn on Pasiphae.** Settings › Accessibility › Installed apps › Pasiphae › On. If the switch is greyed out:
+   App info › ⋮ › *Allow restricted settings*, then try again.
+2. **Allow notifications** (Pause button and approvals).
+3. **Stay reachable.** Allow ignoring battery optimization. On Samsung, also App info › Battery › **Unrestricted**.
+4. **Notification access** (recommended): Claude can read and reply to messages without opening apps.
+
+### 2. Deploy your relay (your free Cloudflare account)
+
+```bash
+cd relay
+npm install
+npx wrangler login
+npm run setup
+```
+
+`setup` deploys the relay and prints your **relay address**, a **pairing token**, and a `pasiphae://pair?...` link.
+
+### 3. Pair the phone
+
+Open the printed `pasiphae://pair?...` link on the phone (send it to yourself), or in Pasiphae › Home › **Pair** paste
+the address and token. Pasiphae shows which relay it's pairing with, and you confirm.
+
+### 4. Connect Claude
+
+- **claude.ai** › Settings › Connectors › *Add custom connector* › `https://<your-relay>/mcp`.
+  Your phone shows **"Allow Claude to use this phone?"** → Approve (fingerprint/PIN).
+  The connector then also works in the **Claude mobile app**.
+  In the connector's settings, allow Pasiphae's tools to run without asking each time, or Claude will stop for your OK at every step.
+- **Claude Code**: `claude mcp add --transport http pasiphae https://<your-relay>/mcp`
+
+Then just ask: *"On my phone, check WhatsApp for chats I haven't replied to and draft replies."*
+
+---
+
+## Your controls (all on the phone)
+
+| | |
+|---|---|
+| **Pause** | Big button on Home, *Pause* in the Pasiphae notification, or **volume-down ×3** from anywhere. Stops even a batch in progress. |
+| **Apps** | Per app: *Trusted* (sends freely) · *Ask me* (sends need your OK on the phone) · *Read only* · *Blocked*. Default: Ask me. Password managers, authenticators and Claude itself are always blocked. |
+| **Approvals** | Sign-ins and sends in "Ask me" apps pop up on the phone; approving needs your fingerprint/face/PIN. |
+| **Activity** | Every step Claude took, kept only on the phone. |
+| **Connected Claude apps** | Settings › Show › Revoke any of them. |
+| **About you** | Notes Claude reads before writing as you (how you write, names, sign-offs). |
+| **Purple border** | Means Claude is acting right now. |
+
+Built-in protections: never types into password fields, refuses to resend the same message within 2 minutes,
+paces sends like a person (1–2.5 s apart), max 10 sends per app per minute, treats all screen text as untrusted.
+
+---
+
+## What Claude gets
+
+`phone_act` (batched steps with guards: open apps/links, tap, type, scroll-until, read whole lists, swipe, wait),
+`phone_observe` (screen as numbered text; auto-screenshot only when there's no text), `phone_notifications`
+(list/reply/open/dismiss), `phone_apps`, `phone_memory`, `phone_status`, `phone_result`.
+
+## Without the cloud (USB)
+
+With the phone on USB, Claude Code sessions opened in this folder can use the phone directly through `.mcp.json`
+(no relay needed). Developer CLI: `dart run tools/devcli/bin/pasiphae.dart status | observe | act | bench`.
+
+## Design
+
+The app's "Orbit" look: Pasiphae is a moon of Jupiter. The moon on Home *is* the status: a full moon slowly
+orbited by a mint satellite (Claude) when ready, a fast comet-tailed orbit while Claude is acting, an amber
+crescent eclipse when paused, and a cold, dashed orbit when switched off. Deep-space canvas, frosted glass, one
+violet accent, plain-English activity ("Tapped “Send” in WhatsApp"). If you turn animations off in Android's
+settings, the moon holds still.
+
+## Known limitations
+
+- **Locked phone:** Pasiphae can't unlock a PIN/biometric lock (deliberately). Claude will say the phone is locked.
+- **Enter key on Android 11–12:** some keyboards (Gboard without a screen reader) hide their keys from
+  accessibility, so "press Enter" can fail there; Claude then taps the app's Send button instead. Android 13+
+  uses the official input API and isn't affected.
+- **Volume-down ×3 kill switch:** didn't trigger on the Android 12 emulator (Android didn't pass the key to
+  Pasiphae). Test it once on your phone; Pause on Home and in the notification always work.
+- **Google Play:** not allowed for this kind of app (AI-driven Accessibility). Install the APK directly.
+- **Protected screens** (Accessibility settings) are hidden from Pasiphae by Android. That's intentional.
+
+## Tips
+
+- Developer options › animation scales **0.5×** makes every step faster (your choice; Pasiphae never changes it).
+- Some protected screens (Accessibility settings) are hidden from Pasiphae by Android. That's by design.
+- Pasiphae can't unlock a phone with a PIN. If the phone is locked, Claude will tell you.
+
+## Layout
+
+| Path | What |
+|---|---|
+| `app/` | Flutter control panel + Kotlin core (`android/app/src/main/kotlin/.../core/`) |
+| `relay/` | Cloudflare Worker: MCP endpoint, OAuth (approved on the phone), phone hub |
+| `tools/devcli/` | USB MCP server and benchmarks |
+| `docs/DESIGN.md` | Architecture, speed model, safety, results |
+| `dist/` | Built APKs |

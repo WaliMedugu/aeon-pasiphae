@@ -1,0 +1,14 @@
+{
+  "steps": [
+    { "open_app": { "app": "com.android.settings", "fresh": true }, "expect": { "has_text": "Connections" } },
+    { "scroll": { "dir": "down", "until": "About phone" } },
+    { "tap": "About phone", "expect": { "has_text": "Model name" } },
+    { "key": "back", "expect": { "has_text": "Developer options" } },
+    { "tap": "Developer options", "expect": { "not_text": "About phone" } },
+    { "key": "back", "expect": { "has_text": "About phone" } },
+    { "scroll": { "dir": "up", "until": "Connections" } },
+    { "tap": "Connections", "expect": { "has_text": "Wi-Fi" } },
+    { "key": "back", "expect": { "has_text": "Connections" } },
+    { "key": "home" }
+  ]
+}

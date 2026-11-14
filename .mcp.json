@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "pasiphae": {
+      "type": "stdio",
+      "command": "dart",
+      "args": ["tools/devcli/bin/pasiphae_mcp.dart"]
+    }
+  }
+}

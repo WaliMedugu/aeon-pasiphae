@@ -1,0 +1,11 @@
+{
+  "observe": "none",
+  "steps": [
+    { "open_app": { "app": "Settings", "fresh": true } },
+    { "scroll": { "dir": "down", "until": "About phone" } },
+    { "tap": "About phone", "expect": { "has_text": "Model" } },
+    { "tap": "About phone", "on_fail": "continue" },
+    { "key": "back" },
+    { "key": "home" }
+  ]
+}

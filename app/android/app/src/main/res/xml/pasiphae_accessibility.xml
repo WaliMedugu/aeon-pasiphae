@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  notificationTimeout=0: deliver events immediately. The settle detector
+  (core/act/SettleDetector.kt) depends on seeing UI changes as they happen.
+  FLAG_INPUT_METHOD_EDITOR (typing like a real keyboard, Android 13+) is added
+  at runtime in PasiphaeService.onServiceConnected.
+-->
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:description="@string/accessibility_description"
+    android:accessibilityEventTypes="typeAllMask"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:accessibilityFlags="flagDefault|flagReportViewIds|flagRetrieveInteractiveWindows|flagRequestFilterKeyEvents"
+    android:canRequestFilterKeyEvents="true"
+    android:canRetrieveWindowContent="true"
+    android:canPerformGestures="true"
+    android:canTakeScreenshot="true"
+    android:notificationTimeout="0"
+    android:isAccessibilityTool="false" />
