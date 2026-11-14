@@ -4,6 +4,11 @@
   "name": "pasiphae-relay",
   "main": "src/index.ts",
   "compatibility_date": "2025-09-01",
+  // Accounts (public values; the key is a publishable key, safe in clients).
+  "vars": {
+    "SUPABASE_URL": "https://uyjjpraoeszsgqzhyfpi.supabase.co",
+    "SUPABASE_PUBLISHABLE_KEY": "sb_publishable_S5XUiRX0i7LLf_lJGW9VPA_VDRnscL1"
+  },
   "observability": { "enabled": true },
 
   // OAuth grants, clients and tokens (managed by @cloudflare/workers-oauth-provider).

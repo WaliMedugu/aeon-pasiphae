@@ -278,11 +278,16 @@ class _AccountStepState extends State<_AccountStep> {
     if (mounted) setState(() => _busy = false);
   }
 
-  static String _friendly(String m) {
+  /// Supabase's wording, in plain words for the step you're on.
+  String _friendly(String m) {
     final l = m.toLowerCase();
-    if (l.contains('expired') || l.contains('invalid')) return 'That code didn’t work. Check it, or send a new one.';
-    if (l.contains('rate') || l.contains('seconds')) return 'Too many tries. Wait a minute, then try again.';
-    if (l.contains('email')) return 'Check the email address.';
+    if (l.contains('rate') || l.contains('seconds') || l.contains('too many')) return 'Too many tries. Wait a minute, then try again.';
+    if (!_codeSent) {
+      if (l.contains('not authorized')) return 'Email sign-up is invite-only during the beta for now. Try again soon.';
+      if (l.contains('email')) return 'That email address doesn’t look right. Check it and try again.';
+      return m;
+    }
+    if (l.contains('expired') || l.contains('invalid') || l.contains('token')) return 'That code didn’t work. Check it, or send a new one.';
     return m;
   }
 
@@ -397,7 +402,9 @@ class _AccountStepState extends State<_AccountStep> {
         Text(_codeSent ? 'Check your email' : 'Create your account', style: t.headlineMedium),
         const SizedBox(height: 8),
         Text(
-          _codeSent ? 'We sent a code to ${_email.text.trim()}.' : 'Free while Pasiphae is in beta. No password: we email you a code.',
+          _codeSent
+              ? 'We emailed ${_email.text.trim()}. Open it on this phone and tap the link, or type the code if it shows one.'
+              : 'Free while Pasiphae is in beta. No password: we email you a sign-in link.',
           style: t.bodyLarge,
         ),
         const SizedBox(height: 26),
@@ -412,7 +419,7 @@ class _AccountStepState extends State<_AccountStep> {
             decoration: const InputDecoration(hintText: 'you@example.com', prefixIcon: Icon(Icons.alternate_email_rounded, color: Orbit.inkFaint)),
           ),
           const SizedBox(height: 14),
-          FilledButton(onPressed: _busy ? null : _sendCode, child: _busy ? const _Spinner() : const Text('Email me a code')),
+          FilledButton(onPressed: _busy ? null : _sendCode, child: _busy ? const _Spinner() : const Text('Email me a sign-in link')),
           if (_acct.google) ...[
             const SizedBox(height: 18),
             const _OrLine(),

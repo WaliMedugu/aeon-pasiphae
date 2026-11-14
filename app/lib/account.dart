@@ -180,7 +180,10 @@ class Account {
   }
 
   /// Emails a sign-in code (creates the account on first use).
-  Future<void> sendCode(String email) => _auth!.signInWithOtp(email: email.trim(), shouldCreateUser: true);
+  /// Emails a sign-in link (and a code, when the email template carries one).
+  /// The link opens Pasiphae on this phone and signs in by itself (PKCE).
+  Future<void> sendCode(String email) =>
+      _auth!.signInWithOtp(email: email.trim(), shouldCreateUser: true, emailRedirectTo: loginCallback);
 
   Future<void> verifyCode(String email, String code) =>
       _auth!.verifyOTP(type: OtpType.email, email: email.trim(), token: code.trim());

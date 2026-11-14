@@ -124,7 +124,7 @@ void main() {
       ChatTurn('user', 'c'),
     ]);
     expect(h.map((m) => m['role']).toList(), ['user', 'assistant', 'user']);
-    expect(h.first['text'], 'a' + String.fromCharCode(10) * 2 + 'b');
+    expect(h.first['text'], 'a${String.fromCharCode(10) * 2}b');
   });
 
   test('assistant stream events parse', () {
