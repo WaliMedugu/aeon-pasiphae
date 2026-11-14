@@ -189,6 +189,7 @@ class MainActivity : FlutterActivity() {
             "acting" to (svc?.let { try { it.executor.busy } catch (e: UninitializedPropertyAccessException) { false } } == true),
             "paused" to Core.config.paused,
             "relayUrl" to Core.config.relayUrl,
+            "userId" to Core.config.userId,
             "relayState" to (link?.state?.name ?: if (Core.config.relayUrl == null) "UNPAIRED" else "OFFLINE"),
             "relayError" to link?.lastError,
             "onlineSince" to link?.onlineSince,

@@ -331,7 +331,7 @@ class _Checklist extends StatelessWidget {
     final items = <_Step>[
       _Step(s.serviceOn, Icons.visibility_rounded, 'Wake Pasiphae', 'Accessibility › Installed apps › Pasiphae › On. This is how it sees and taps.', 'Open', api.openAccessibilitySettings),
       if (hosted)
-        _Step(s.paired, Icons.person_rounded, 'Sign in', 'Links this phone to your Pasiphae account. Free, no password.', 'Sign in', () async {
+        _Step(s.accountLinked && Account.instance.signedIn, Icons.person_rounded, 'Sign in', 'Links this phone to your Pasiphae account. Free, no password.', 'Sign in', () async {
           await showOnboarding(context, api, start: OnboardingStep.account);
           onChanged();
         })

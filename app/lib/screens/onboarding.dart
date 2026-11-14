@@ -232,11 +232,18 @@ class _AccountStepState extends State<_AccountStep> {
   bool _codeSent = false;
   bool _busy = false;
   bool _linking = false;
+
+  /// Linked during this visit: later auth events (token refresh, the link
+  /// arriving twice) must not re-pair, which would reset the phone's key.
+  bool _linkDone = false;
   bool _reaching = false;
   String? _error;
   StreamSubscription<void>? _sub;
 
   Account get _acct => Account.instance;
+
+  /// Done when the phone belongs to the signed-in account (hosted), or is paired (private relay).
+  bool get _linked => _acct.hosted ? (_acct.signedIn && widget.status?.accountLinked == true) : widget.status?.paired == true;
 
   @override
   void initState() {
@@ -244,9 +251,9 @@ class _AccountStepState extends State<_AccountStep> {
     if (_acct.config == null) _retry();
     // Google sign-in finishes in the browser and comes back through a link.
     _sub = _acct.changes.listen((_) {
-      if (_acct.signedIn && !_linking && widget.status?.paired != true) _link();
+      if (_acct.signedIn && !_linking && !_linked) _link();
     });
-    if (_acct.signedIn && widget.status?.paired != true) WidgetsBinding.instance.addPostFrameCallback((_) => _link());
+    if (_acct.signedIn && !_linked) WidgetsBinding.instance.addPostFrameCallback((_) => _link());
   }
 
   @override
@@ -308,7 +315,7 @@ class _AccountStepState extends State<_AccountStep> {
   }
 
   Future<void> _link() async {
-    if (_linking) return;
+    if (_linking || _linkDone) return;
     setState(() {
       _linking = true;
       _error = null;
@@ -320,6 +327,7 @@ class _AccountStepState extends State<_AccountStep> {
       _error = err;
     });
     if (err == null) {
+      _linkDone = true;
       HapticFeedback.mediumImpact();
       widget.onNext();
     }
@@ -332,7 +340,7 @@ class _AccountStepState extends State<_AccountStep> {
     final s = widget.status;
 
     // Already linked (came back to this step): show who, and move on.
-    if (s?.paired == true && !_linking) {
+    if (_linked && !_linking) {
       return _Page(
         button: FilledButton(onPressed: widget.onNext, child: const Text('Continue')),
         children: [

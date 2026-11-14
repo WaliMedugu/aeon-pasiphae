@@ -87,6 +87,7 @@ class CoreStatus {
     this.acting = false,
     required this.paused,
     required this.relayUrl,
+    this.userId,
     required this.relayState,
     required this.relayError,
     required this.devLink,
@@ -106,6 +107,7 @@ class CoreStatus {
         acting: m['acting'] == true,
         paused: m['paused'] == true,
         relayUrl: m['relayUrl'] as String?,
+        userId: m['userId'] as String?,
         relayState: switch ('${m['relayState']}') {
           'ONLINE' => RelayState.online,
           'CONNECTING' => RelayState.connecting,
@@ -131,6 +133,9 @@ class CoreStatus {
   final bool acting;
   final bool paused;
   final String? relayUrl;
+
+  /// The account this phone belongs to ("owner" on a self-hosted relay).
+  final String? userId;
   final RelayState relayState;
   final String? relayError;
   final bool devLink;
@@ -145,6 +150,9 @@ class CoreStatus {
   final String android;
 
   bool get paired => relayUrl != null;
+
+  /// Linked to a Pasiphae account (hosted mode), not just paired with a private relay.
+  bool get accountLinked => paired && userId != null && userId != 'owner';
 
   /// Everything needed for Claude to reach the phone from anywhere.
   bool get ready => serviceOn && paired && relayState == RelayState.online && !paused;
