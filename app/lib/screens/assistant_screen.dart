@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'package:audioplayers/audioplayers.dart';
+
 import '../account.dart';
 import '../core_api.dart';
 import '../ui/composer.dart';
@@ -49,14 +51,21 @@ class AssistantSession extends ChangeNotifier {
 
   bool get _away => notify && WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed;
 
-  void send(String text) {
+  /// Where requests come from ('app' or 'sheet': the sheet asks for shorter answers).
+  String surface = 'app';
+  bool _speakReply = false;
+  final _player = AudioPlayer();
+
+  /// [spoken]: you said it out loud, so Pasiphae answers out loud too.
+  void send(String text, {bool spoken = false}) {
+    _speakReply = spoken;
     final msg = text.trim();
     if (msg.isEmpty || running) return;
     chat.add(ChatTurn('user', msg));
     step = 'Thinking…';
     steps = 0;
     notifyListeners();
-    _run = Account.instance.ask(List.of(chat)).listen(
+    _run = Account.instance.ask(List.of(chat), surface: surface).listen(
           _onEvent,
           onDone: _ended,
           onError: (Object _) => _fail('Something went wrong. Try again.'),
@@ -70,6 +79,7 @@ class AssistantSession extends ChangeNotifier {
         step = text;
         steps++;
       case AssistantReply(:final text):
+        if (_speakReply) _say(text);
         chat.add(ChatTurn('assistant', text));
         Account.instance.saveChat(chat);
         if (_away) api.notifyReply(text);
@@ -83,6 +93,14 @@ class AssistantSession extends ChangeNotifier {
         }
     }
     notifyListeners();
+  }
+
+  Future<void> _say(String text) async {
+    final audio = await Account.instance.speak(text);
+    if (audio == null) return;
+    try {
+      await _player.play(BytesSource(audio, mimeType: 'audio/mpeg'));
+    } catch (_) {}
   }
 
   void _fail(String message) {
@@ -154,12 +172,12 @@ class _AssistantScreenState extends State<AssistantScreen> {
     _toBottom();
   }
 
-  void _send([String? text]) {
+  void _send([String? text, bool spoken = false]) {
     final msg = text ?? _input.text;
     if (msg.trim().isEmpty || _s.running) return;
     HapticFeedback.lightImpact();
     _input.clear();
-    _s.send(msg);
+    _s.send(msg, spoken: spoken);
   }
 
   void _toBottom({bool jump = false}) {
@@ -207,7 +225,7 @@ class _AssistantScreenState extends State<AssistantScreen> {
             child: Composer(
               controller: _input,
               running: running,
-              onSend: _send,
+              onSend: (t, spoken) => _send(t, spoken),
               onStop: () {
                 HapticFeedback.mediumImpact();
                 _s.stop();

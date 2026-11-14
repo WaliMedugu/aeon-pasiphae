@@ -25,6 +25,9 @@ class Voice {
 
   bool get listening => _active?.listening ?? false;
 
+  /// Each update is the whole sentence so far (Flux), not just the latest piece.
+  bool get cumulative => _active is _CloudVoice;
+
   bool get _useCloud => Account.instance.signedIn && Account.instance.config?.voice == true;
 
   /// Asks for the microphone the first time. False when the phone can't do it.
@@ -126,9 +129,9 @@ class _CloudVoice implements _Engine {
         encoder: AudioEncoder.pcm16bits,
         sampleRate: 16000,
         numChannels: 1,
-        autoGain: true,
+        // Raw audio: speech models hear better without the phone's gain and
+        // noise filters smearing consonants. Echo cancel stays (Pasiphae may speak).
         echoCancel: true,
-        noiseSuppress: true,
       ));
       final pending = BytesBuilder(copy: false);
       _mic = stream.listen((chunk) {

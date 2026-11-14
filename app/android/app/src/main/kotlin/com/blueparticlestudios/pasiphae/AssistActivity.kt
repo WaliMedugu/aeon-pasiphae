@@ -6,6 +6,7 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
 import android.view.Gravity
+import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.animation.PathInterpolator
 import com.blueparticlestudios.pasiphae.core.act.AssistIsland
@@ -26,6 +27,7 @@ import io.flutter.plugin.common.MethodChannel
 class AssistActivity : MainActivity() {
     private var sheet: MethodChannel? = null
     private var heightAnim: ValueAnimator? = null
+    private var lift = 0
 
     override fun getDartEntrypointFunctionName() = "assistMain"
 
@@ -52,6 +54,21 @@ class AssistActivity : MainActivity() {
         )
         if (Build.VERSION.SDK_INT >= 31) window.setBackgroundBlurRadius(dp(26))
         setFinishOnTouchOutside(true)
+
+        // Typing: lift the bar above the keyboard by exactly the overlap, and
+        // settle back when the keyboard goes away.
+        if (Build.VERSION.SDK_INT >= 30) {
+            window.decorView.setOnApplyWindowInsetsListener { v, insets ->
+                val visible = insets.isVisible(WindowInsets.Type.ime())
+                val overlap = insets.getInsets(WindowInsets.Type.ime()).bottom
+                val next = if (!visible) 0 else lift + overlap
+                if (next != lift) {
+                    lift = next
+                    window.attributes = window.attributes.apply { y = dp(BOTTOM_DP) + lift }
+                }
+                v.onApplyWindowInsets(insets)
+            }
+        }
 
         AssistIsland.listener = object : AssistIsland.Listener {
             override fun onStop() { sheet?.invokeMethod("stop", null) }

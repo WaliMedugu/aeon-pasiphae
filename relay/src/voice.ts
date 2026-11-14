@@ -15,11 +15,11 @@ export async function handleVoice(request: Request, env: Env): Promise<Response>
   const user = await userFromToken(env, bearer(request));
   if (!user) return new Response("Sign in again.", { status: 401 });
 
-  // Flux end-of-turn: a little more certainty than default so mid-thought pauses
-  // don't cut you off; still ends 5 s after you stop if it can't tell.
+  // Flux end-of-turn: the most certainty it allows, so a thinking pause doesn't
+  // end your turn; still ends 6 s after you stop if it can't tell.
   const ai = (await env.AI.run(
     "@cf/deepgram/flux",
-    { encoding: "linear16", sample_rate: "16000", eot_threshold: "0.8", eot_timeout_ms: "5000" },
+    { encoding: "linear16", sample_rate: "16000", eot_threshold: "0.9", eot_timeout_ms: "6000", keyterm: "Pasiphae" },
     { websocket: true },
   )) as unknown as Response;
   const flux = ai.webSocket;
@@ -53,4 +53,18 @@ export async function handleVoice(request: Request, env: Env): Promise<Response>
   setTimeout(() => closeBoth(1000, "take too long"), MAX_TAKE_MS);
 
   return new Response(null, { status: 101, webSocket: client });
+}
+
+/** Pasiphae's voice: Deepgram Aura-2 ("luna") reads a reply aloud. Text in, MP3 out. */
+export async function handleSpeak(request: Request, env: Env): Promise<Response> {
+  if (!env.AI) return new Response("Voice isn't enabled on this server.", { status: 503 });
+  const user = await userFromToken(env, bearer(request));
+  if (!user) return new Response("Sign in again.", { status: 401 });
+  let text = "";
+  try {
+    text = String(((await request.json()) as { text?: unknown }).text ?? "").trim();
+  } catch {}
+  if (!text) return new Response("Nothing to say.", { status: 400 });
+  const audio = (await env.AI.run("@cf/deepgram/aura-2-en", { text: text.slice(0, 600), speaker: "luna", encoding: "mp3" })) as unknown as ReadableStream;
+  return new Response(audio, { headers: { "Content-Type": "audio/mpeg", "Cache-Control": "no-store" } });
 }

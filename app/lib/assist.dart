@@ -63,6 +63,7 @@ class _QuickAssistState extends State<QuickAssist> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     _s.api = widget.api;
     _s.notify = false;
+    _s.surface = 'sheet';
     _s.reload();
     _s.addListener(_changed);
     _input.addListener(_fitText);
@@ -118,8 +119,8 @@ class _QuickAssistState extends State<QuickAssist> with WidgetsBindingObserver {
     return line.length > 70 ? '${line.substring(0, 70)}…' : line;
   }
 
-  Future<void> _send(String text) async {
-    _s.send(text);
+  Future<void> _send(String text, bool spoken) async {
+    _s.send(text, spoken: spoken);
     setState(() => _mode = _Mode.morph);
     // Let the bar fold into the little Pasiphae, then hand over to the island.
     await Future<void>.delayed(const Duration(milliseconds: 420));
@@ -183,6 +184,7 @@ class _QuickAssistState extends State<QuickAssist> with WidgetsBindingObserver {
 
     return Scaffold(
       backgroundColor: Colors.transparent,
+      resizeToAvoidBottomInset: false,
       body: _Glass(
         listening: _listening,
         child: !ready

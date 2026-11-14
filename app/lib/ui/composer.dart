@@ -31,7 +31,8 @@ class Composer extends StatefulWidget {
 
   /// Pasiphae is working: the button becomes Stop.
   final bool running;
-  final ValueChanged<String> onSend;
+  /// [spoken]: it came from your voice (so the answer can be spoken back).
+  final void Function(String text, bool spoken) onSend;
   final VoidCallback onStop;
 
   /// Start listening as soon as it appears (the power-button sheet).
@@ -82,12 +83,12 @@ class ComposerState extends State<Composer> {
 
   void _onText() => setState(() {});
 
-  void _send() {
+  void _send({bool spoken = false}) {
     final text = widget.controller.text.trim();
     if (text.isEmpty || widget.running) return;
     HapticFeedback.lightImpact();
     widget.controller.clear();
-    widget.onSend(text);
+    widget.onSend(text, spoken);
   }
 
   /// Start listening, or finish (and send) if already listening.
@@ -127,8 +128,9 @@ class ComposerState extends State<Composer> {
         if (!mounted) return;
         final w = words.trim();
         if (w.isNotEmpty) _silenceTimer?.cancel();
-        // A new segment that doesn't continue the last one: bank the last one.
-        if (segment.isNotEmpty && w.isNotEmpty && !_continues(segment, w)) {
+        // Android restarts its transcript after a pause: bank the last segment.
+        // (Flux sends the whole turn every time, so nothing to stitch there.)
+        if (!Voice.instance.cumulative && segment.isNotEmpty && w.isNotEmpty && !_continues(segment, w)) {
           kept = [kept, segment].where((x) => x.isNotEmpty).join(' ');
         }
         segment = w;
@@ -162,7 +164,7 @@ class ComposerState extends State<Composer> {
     if (wasListening) widget.onListening?.call(false);
     if (send && wasListening && widget.autoSendVoice && !_sentThisTake && widget.controller.text.trim().isNotEmpty) {
       _sentThisTake = true;
-      _send();
+      _send(spoken: true);
     }
   }
 

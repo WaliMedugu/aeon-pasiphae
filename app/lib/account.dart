@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -237,7 +238,7 @@ class Account {
 
   /// Asks the built-in assistant. Streams its progress, then a reply or an error.
   /// Cancelling the subscription closes the connection, which stops the run.
-  Stream<AssistantEvent> ask(List<ChatTurn> history) async* {
+  Stream<AssistantEvent> ask(List<ChatTurn> history, {String surface = 'app'}) async* {
     final token = await _token();
     if (token == null) {
       yield const AssistantError('Sign in to use the assistant.');
@@ -249,7 +250,7 @@ class Account {
       req.headers
         ..set(HttpHeaders.authorizationHeader, 'Bearer $token')
         ..contentType = ContentType.json;
-      req.add(utf8.encode(jsonEncode({'messages': cleanHistory(history)})));
+      req.add(utf8.encode(jsonEncode({'messages': cleanHistory(history), 'surface': surface})));
       final res = await req.close();
       if (res.statusCode != 200) {
         final body = await utf8.decodeStream(res);
@@ -319,6 +320,31 @@ class Account {
       'done' => AssistantDone((j['used'] as num?)?.toInt() ?? 0, (j['limit'] as num?)?.toInt() ?? 0),
       _ => null,
     };
+  }
+
+  /// Pasiphae's voice (Deepgram Aura-2 "luna"): MP3 of [text], or null.
+  Future<Uint8List?> speak(String text) async {
+    final token = await _token();
+    if (token == null) return null;
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 8);
+    try {
+      final req = await client.postUrl(Uri.parse('$relay/speak'));
+      req.headers
+        ..set(HttpHeaders.authorizationHeader, 'Bearer $token')
+        ..contentType = ContentType.json;
+      req.add(utf8.encode(jsonEncode({'text': text})));
+      final res = await req.close().timeout(const Duration(seconds: 15));
+      if (res.statusCode != 200) return null;
+      final b = BytesBuilder(copy: false);
+      await for (final chunk in res) {
+        b.add(chunk);
+      }
+      return b.takeBytes();
+    } catch (_) {
+      return null;
+    } finally {
+      client.close();
+    }
   }
 
   /// The conversation survives restarts (kept on this phone only).

@@ -9,11 +9,11 @@ import { callTool, INSTRUCTIONS, TOOLS, type ToolContent, type ToolResult } from
 
 const DEFAULT_MODEL = "claude-sonnet-5-5";
 const MAX_TURNS = 16;
-const MAX_HISTORY = 20;
+const MAX_HISTORY = 12; // a little memory of the conversation, cheaply
 
 const SYSTEM = `You are Pasiphae, an assistant that uses the user's Android phone for them. You're talking to them inside the Pasiphae app, on that same phone.
 ${INSTRUCTIONS}
-Before writing a message as the user, read their notes with phone_memory {"action":"get","app":"me"} once.
+When they tell you something lasting about themselves (names, preferences, how they write), save it in under 12 words with phone_memory {"action":"add","app":"me","note":…}. Don't save one-off requests.
 Your reply: as few words as possible. Usually one short sentence; never more than two unless they ask for detail.
 Say only what they asked. No preamble, no restating the question, no extra facts (battery, time, other apps), no offers like "I can also…".
 Name apps the way people do ("TikTok"), never package names. Quiet and precise: a capable friend who doesn't chatter.`;
@@ -37,7 +37,7 @@ export async function handleAssistant(request: Request, env: Env): Promise<Respo
   const user = await userFromToken(env, bearer(request));
   if (!user) return json({ error: "Sign in again." }, 401);
 
-  let body: { messages?: ChatTurn[] };
+  let body: { messages?: ChatTurn[]; surface?: string };
   try {
     body = await request.json();
   } catch {
@@ -71,7 +71,7 @@ export async function handleAssistant(request: Request, env: Env): Promise<Respo
   // The loop runs while the response streams; the Worker keeps it alive until the stream closes.
   (async () => {
     try {
-      const reply = await runAgent(env, user.id, history, async (status) => {
+      const reply = await runAgent(env, user.id, history, body.surface === "sheet", async (status) => {
         await send("step", { text: status });
         if (gone) throw new Stopped();
       });
@@ -93,8 +93,19 @@ export async function handleAssistant(request: Request, env: Env): Promise<Respo
   });
 }
 
-async function runAgent(env: Env, userId: string, history: ChatTurn[], onStep: (s: string) => Promise<void>): Promise<string> {
+async function runAgent(env: Env, userId: string, history: ChatTurn[], sheet: boolean, onStep: (s: string) => Promise<void>): Promise<string> {
   const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY });
+  // Long-term memory: the user's own notes, kept on their phone. Read once per
+  // request (no tool call, no extra turn); small by design.
+  let notes = "";
+  try {
+    const r = await callTool(env, userId, "phone_memory", { action: "get", app: "me" });
+    notes = r.content.filter((c) => c.type === "text").map((c) => (c as { text: string }).text).join("\n").slice(0, 1200);
+  } catch {}
+  const system =
+    SYSTEM +
+    (sheet ? "\nThey asked from the power-button bar: answer in at most 12 words." : "") +
+    (notes.trim() ? `\nWhat you know about them (their notes):\n${notes}` : "");
   const messages: Anthropic.Beta.BetaMessageParam[] = history.map((m) => ({ role: m.role, content: m.text }));
 
   const model = env.ASSISTANT_MODEL || DEFAULT_MODEL;
@@ -109,7 +120,7 @@ async function runAgent(env: Env, userId: string, history: ChatTurn[], onStep: (
     const params = {
       model,
       max_tokens: 4000,
-      system: SYSTEM,
+      system,
       tools: API_TOOLS,
       messages,
       // Tools + system + history are re-sent every turn: cache the prefix (reads cost ~10%).
