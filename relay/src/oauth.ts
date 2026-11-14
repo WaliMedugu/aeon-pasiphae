@@ -1,7 +1,7 @@
 import type { OAuthProviderOptions } from "@cloudflare/workers-oauth-provider";
 import { bearer, indexEmail, userFromToken, userIdForEmail } from "./accounts";
 import { handleAssistant, handleForget, handleStop } from "./assistant";
-import { handleSpeak, handleVoice } from "./voice";
+import { handleSpeak, handleSpeechById, handleVoice } from "./voice";
 import { randomHex, safeEqual } from "./crypto";
 import { hub, isAllowedRedirect, isHosted, OWNER, type Env } from "./env";
 import { handleMcp } from "./mcp";
@@ -53,6 +53,7 @@ export async function handlePhoneRoutes(request: Request, env: Env, ctx: Executi
   if (path === "/assistant/forget" && request.method === "POST") return handleForget(request, env);
   if (path === "/voice") return handleVoice(request, env);
   if (path === "/speak" && request.method === "POST") return handleSpeak(request, env);
+  if (path.startsWith("/speak/") && request.method === "GET") return handleSpeechById(path, env);
   return null;
 }
 

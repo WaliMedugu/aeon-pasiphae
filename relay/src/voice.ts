@@ -4,7 +4,7 @@
 // knows when you've finished a thought, not just when you paused.
 
 import { bearer, userFromToken } from "./accounts";
-import type { Env } from "./env";
+import { hub, type Env } from "./env";
 
 /** One take is a spoken request, not a meeting. */
 const MAX_TAKE_MS = 90_000;
@@ -53,6 +53,18 @@ export async function handleVoice(request: Request, env: Env): Promise<Response>
   setTimeout(() => closeBoth(1000, "take too long"), MAX_TAKE_MS);
 
   return new Response(null, { status: 101, webSocket: client });
+}
+
+/** A prepared answer, streamed as it's synthesized (the phone starts playing at once). */
+export async function handleSpeechById(path: string, env: Env): Promise<Response> {
+  if (!env.AI) return new Response("Voice isn't enabled on this server.", { status: 503 });
+  const [, , uid, sid] = path.split("/");
+  if (!uid || !sid) return new Response("Not found", { status: 404 });
+  const s = await hub(env, decodeURIComponent(uid)).takeSpeech(sid);
+  if (!s) return new Response("Gone", { status: 410 });
+  const speaker = (SPEAKERS.has(s.voice) ? s.voice : "luna") as Ai_Cf_Deepgram_Aura_2_En_Input["speaker"];
+  const audio = (await env.AI.run("@cf/deepgram/aura-2-en", { text: s.text.slice(0, 600), speaker, encoding: "mp3" })) as unknown as ReadableStream;
+  return new Response(audio, { headers: { "Content-Type": "audio/mpeg", "Cache-Control": "no-store" } });
 }
 
 /** Pasiphae's voice: Deepgram Aura-2 ("luna") reads a reply aloud. Text in, MP3 out. */

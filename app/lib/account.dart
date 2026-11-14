@@ -89,8 +89,11 @@ class AssistantStep extends AssistantEvent {
 }
 
 class AssistantReply extends AssistantEvent {
-  const AssistantReply(this.text);
+  const AssistantReply(this.text, [this.speech]);
   final String text;
+
+  /// Where the spoken answer streams from (relative to the server), when asked for.
+  final String? speech;
 }
 
 class AssistantError extends AssistantEvent {
@@ -244,7 +247,7 @@ class Account {
 
   /// Asks the built-in assistant. Streams its progress, then a reply or an error.
   /// Cancelling the subscription closes the connection, which stops the run.
-  Stream<AssistantEvent> ask(List<ChatTurn> history, {String surface = 'app'}) async* {
+  Stream<AssistantEvent> ask(List<ChatTurn> history, {String surface = 'app', bool speak = false}) async* {
     final token = await _token();
     if (token == null) {
       yield const AssistantError('Sign in to use the assistant.');
@@ -259,7 +262,7 @@ class Account {
       // The server keeps the conversation (shared with the power-button bar);
       // send only what's new.
       final last = history.lastWhere((t) => t.role == 'user', orElse: () => const ChatTurn('user', ''));
-      req.add(utf8.encode(jsonEncode({'message': last.text, 'surface': surface})));
+      req.add(utf8.encode(jsonEncode({'message': last.text, 'surface': surface, if (speak) 'speak': true, if (speak) 'voice': voiceName})));
       final res = await req.close();
       if (res.statusCode != 200) {
         final body = await utf8.decodeStream(res);
@@ -325,7 +328,7 @@ class Account {
     return switch (event) {
       'run' => AssistantRun('${j['id'] ?? ''}'),
       'step' => AssistantStep('${j['text'] ?? ''}'),
-      'reply' => AssistantReply('${j['text'] ?? ''}'),
+      'reply' => AssistantReply('${j['text'] ?? ''}', j['speech'] as String?),
       'error' => AssistantError('${j['message'] ?? 'Something went wrong.'}'),
       'done' => AssistantDone((j['used'] as num?)?.toInt() ?? 0, (j['limit'] as num?)?.toInt() ?? 0),
       _ => null,
@@ -369,6 +372,10 @@ class Account {
   }
 
   /// Pasiphae's voice (Deepgram Aura-2 "luna"): MP3 of [text], or null.
+  /// How fast Pasiphae talks (pitch stays the same).
+  double get speechRate => _prefs?.getDouble('speech_rate') ?? 1.15;
+  set speechRate(double v) => _prefs?.setDouble('speech_rate', v);
+
   /// Which Aura-2 voice Pasiphae speaks with.
   String get voiceName => _prefs?.getString('voice') ?? 'luna';
   set voiceName(String v) => _prefs?.setString('voice', v);

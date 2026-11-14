@@ -69,7 +69,7 @@ class AssistantSession extends ChangeNotifier {
     step = 'Thinking…';
     steps = 0;
     notifyListeners();
-    _run = Account.instance.ask(List.of(chat), surface: surface).listen(
+    _run = Account.instance.ask(List.of(chat), surface: surface, speak: spoken).listen(
           _onEvent,
           onDone: _ended,
           onError: (Object _) => _fail('Something went wrong. Try again.'),
@@ -85,8 +85,8 @@ class AssistantSession extends ChangeNotifier {
       case AssistantStep(:final text):
         step = text;
         steps++;
-      case AssistantReply(:final text):
-        if (_speakReply) _say(text);
+      case AssistantReply(:final text, :final speech):
+        if (_speakReply) _say(text, speech);
         chat.add(ChatTurn('assistant', text));
         Account.instance.saveChat(chat);
         if (_away) api.notifyReply(text);
@@ -102,7 +102,7 @@ class AssistantSession extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> _say(String text) async {
+  Future<void> _say(String text, [String? speech]) async {
     // Never talk over a call; on silent, only speak into headphones.
     try {
       final a = await api.audioState();
@@ -111,8 +111,15 @@ class AssistantSession extends ChangeNotifier {
         return;
       }
     } catch (_) {}
-    final audio = await Account.instance.speak(text);
-    if (audio == null) return;
+    // Streamed: the server started the voice with the answer; play as it arrives.
+    final Source source;
+    if (speech != null) {
+      source = UrlSource('${Account.instance.relay}$speech', mimeType: 'audio/mpeg');
+    } else {
+      final audio = await Account.instance.speak(text);
+      if (audio == null) return;
+      source = BytesSource(audio, mimeType: 'audio/mpeg');
+    }
     // Music dips under Pasiphae's voice instead of stopping.
     await _player.setAudioContext(AudioContext(
       android: const AudioContextAndroid(
@@ -122,7 +129,8 @@ class AssistantSession extends ChangeNotifier {
       ),
     ));
     try {
-      await _player.play(BytesSource(audio, mimeType: 'audio/mpeg'));
+      await _player.play(source);
+      await _player.setPlaybackRate(Account.instance.speechRate);
       await _player.onPlayerComplete.first.timeout(const Duration(seconds: 60));
       onSpokenDone?.call();
     } catch (_) {}

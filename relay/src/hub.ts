@@ -190,6 +190,21 @@ export class PhoneHub extends DurableObject<Env> {
     await this.ctx.storage.put("chat", chat.slice(-16));
   }
 
+  /** A spoken answer waiting to be fetched (one use, a couple of minutes). */
+  private speech = new Map<string, { text: string; voice: string; at: number }>();
+
+  putSpeech(id: string, text: string, voice: string): void {
+    const now = Date.now();
+    for (const [k, v] of this.speech) if (now - v.at > 120_000) this.speech.delete(k);
+    this.speech.set(id, { text, voice, at: now });
+  }
+
+  takeSpeech(id: string): { text: string; voice: string } | null {
+    const s = this.speech.get(id);
+    this.speech.delete(id);
+    return s && Date.now() - s.at < 120_000 ? { text: s.text, voice: s.voice } : null;
+  }
+
   async chatClear(): Promise<void> {
     await this.ctx.storage.delete("chat");
   }

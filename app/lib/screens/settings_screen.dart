@@ -113,6 +113,24 @@ class _SettingsScreenState extends State<SettingsScreen> {
               },
             ),
           ),
+          const SizedBox(height: 10),
+          GlassCard(
+            padding: const EdgeInsets.fromLTRB(16, 12, 12, 12),
+            child: Row(
+              children: [
+                const Expanded(child: Text('Speaking speed', style: TextStyle(color: Orbit.ink, fontSize: 15.5, fontWeight: FontWeight.w500))),
+                for (final r in const [1.0, 1.15, 1.3])
+                  Padding(
+                    padding: const EdgeInsets.only(left: 6),
+                    child: ChoiceChip(
+                      label: Text(r == 1.0 ? '1×' : '$r×'),
+                      selected: (Account.instance.speechRate - r).abs() < 0.01,
+                      onSelected: (_) => setState(() => Account.instance.speechRate = r),
+                    ),
+                  ),
+              ],
+            ),
+          ),
         ],
         SectionLabel(Account.instance.hosted ? 'Connection' : 'Relay'),
         GlassCard(
@@ -306,7 +324,10 @@ class _VoicePickerState extends State<VoicePicker> {
     final audio = await Account.instance.speak('Hi, I’m Pasiphae. Tell me what you need.', voice: v);
     if (!mounted) return;
     setState(() => _loading = null);
-    if (audio != null) await _player.play(BytesSource(audio, mimeType: 'audio/mpeg'));
+    if (audio != null) {
+      await _player.play(BytesSource(audio, mimeType: 'audio/mpeg'));
+      await _player.setPlaybackRate(Account.instance.speechRate);
+    }
   }
 
   @override

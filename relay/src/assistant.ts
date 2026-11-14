@@ -4,6 +4,7 @@
 
 import Anthropic from "@anthropic-ai/sdk";
 import { bearer, userFromToken } from "./accounts";
+import { randomHex } from "./crypto";
 import { hub, isHosted, type Env } from "./env";
 import { callTool, INSTRUCTIONS, TOOLS, type ToolContent, type ToolResult } from "./mcp";
 
@@ -61,7 +62,7 @@ export async function handleAssistant(request: Request, env: Env, ctx: Execution
   const user = await userFromToken(env, bearer(request));
   if (!user) return json({ error: "Sign in again." }, 401);
 
-  let body: { message?: string; messages?: ChatTurn[]; surface?: string };
+  let body: { message?: string; messages?: ChatTurn[]; surface?: string; speak?: boolean; voice?: string };
   try {
     body = await request.json();
   } catch {
@@ -120,10 +121,18 @@ export async function handleAssistant(request: Request, env: Env, ctx: Execution
         if (did[did.length - 1] !== status) did.push(status);
         await send("step", { text: status });
       });
+      // Speak first, bookkeeping after: the answer (and its voice) go out at once.
+      // The phone streams the audio from /speak/<user>/<id> while it's being made.
+      let speech: string | undefined;
+      if (body.speak && reply) {
+        const sid = randomHex(16);
+        await h.putSpeech(sid, reply, typeof body.voice === "string" ? body.voice : "luna");
+        speech = `/speak/${encodeURIComponent(user.id)}/${sid}`;
+      }
+      await send("reply", { text: reply, speech });
       // Remember what was said and what was done, so "well done" lands on someone who knows.
       if (newMessage) await h.chatAppend([{ role: "user", text: newMessage }, { role: "assistant", text: reply + (did.length ? `\n(Did: ${did.join("; ")})` : "") }]);
       if (gone) await h.deliverReply(reply);
-      await send("reply", { text: reply });
     } catch (e) {
       if (newMessage) {
         const what = e instanceof Stopped ? "Stopped by them" : "Failed";
