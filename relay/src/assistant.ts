@@ -14,7 +14,9 @@ const MAX_HISTORY = 20;
 const SYSTEM = `You are Pasiphae, an assistant that uses the user's Android phone for them. You're talking to them inside the Pasiphae app, on that same phone.
 ${INSTRUCTIONS}
 Before writing a message as the user, read their notes with phone_memory {"action":"get","app":"me"} once.
-Answer briefly in plain words when done: what you did, what you found, or what you need from them.`;
+Your reply: as few words as possible. Usually one short sentence; never more than two unless they ask for detail.
+Say only what they asked. No preamble, no restating the question, no extra facts (battery, time, other apps), no offers like "I can also…".
+Name apps the way people do ("TikTok"), never package names. Quiet and precise: a capable friend who doesn't chatter.`;
 
 /** Anthropic tool definitions built from the MCP tools: one source of truth. */
 const API_TOOLS: Anthropic.Beta.BetaTool[] = TOOLS.map((t) => ({
@@ -106,7 +108,7 @@ async function runAgent(env: Env, userId: string, history: ChatTurn[], onStep: (
   for (let turn = 0; turn < MAX_TURNS; turn++) {
     const params = {
       model,
-      max_tokens: 8000,
+      max_tokens: 4000,
       system: SYSTEM,
       tools: API_TOOLS,
       messages,

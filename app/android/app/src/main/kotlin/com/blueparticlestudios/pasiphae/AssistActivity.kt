@@ -89,6 +89,11 @@ class AssistActivity : MainActivity() {
                         result.success(AssistIsland.show(text, state, window.attributes.y + window.attributes.height))
                     }
                     "toBack" -> { moveTaskToBack(true); result.success(null) }
+                    "openApp" -> {
+                        startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
+                        if (!AssistIsland.showing) finishAndRemoveTask() else moveTaskToBack(true)
+                        result.success(null)
+                    }
                     // Grow or shrink the bar (a reply needs room).
                     "size" -> { setHeight(dp(call.argument<Int>("h") ?: BAR_DP)); result.success(null) }
                     "close" -> {

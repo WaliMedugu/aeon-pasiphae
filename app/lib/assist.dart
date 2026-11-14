@@ -65,6 +65,7 @@ class _QuickAssistState extends State<QuickAssist> with WidgetsBindingObserver {
     _s.notify = false;
     _s.reload();
     _s.addListener(_changed);
+    _input.addListener(_fitText);
     _sheet.setMethodCallHandler((call) async {
       switch (call.method) {
         case 'stop':
@@ -125,6 +126,7 @@ class _QuickAssistState extends State<QuickAssist> with WidgetsBindingObserver {
     final shown = await _sheet.invokeMethod<bool>('island', {'text': 'On it…', 'state': 'working'}) ?? false;
     if (shown) {
       _island = true;
+      _lines = 1;
       await _sheet.invokeMethod('size', {'h': _barDp});
       await _sheet.invokeMethod('toBack');
       if (mounted) setState(() => _mode = _Mode.bar);
@@ -150,6 +152,22 @@ class _QuickAssistState extends State<QuickAssist> with WidgetsBindingObserver {
     if (_s.running) return _s.step ?? 'Working…';
     final last = _s.chat.isNotEmpty ? _s.chat.last : null;
     return last == null || last.role == 'user' ? '' : last.text;
+  }
+
+  /// The logo opens the full Pasiphae app.
+  void _openApp() {
+    HapticFeedback.selectionClick();
+    _sheet.invokeMethod('openApp');
+  }
+
+  /// In the bar, long requests wrap onto new lines and the glass grows with them.
+  int _lines = 1;
+  void _fitText() {
+    if (_mode != _Mode.bar) return;
+    final n = (_input.text.length / 30).ceil().clamp(1, 4);
+    if (n == _lines) return;
+    _lines = n;
+    _sheet.invokeMethod('size', {'h': _barDp + (n - 1) * 22});
   }
 
   void _close() {
@@ -190,8 +208,8 @@ class _QuickAssistState extends State<QuickAssist> with WidgetsBindingObserver {
         runningHint: _s.step,
         listenOnStart: listenOnStart,
         bare: true,
-        maxLines: 1,
-        leading: const LogoMark(size: 30),
+        maxLines: 4,
+        leading: GestureDetector(onTap: _openApp, child: const LogoMark(size: 30)),
         onSend: _send,
         onStop: _s.stop,
         onListening: (on) => setState(() => _listening = on),
@@ -211,7 +229,8 @@ class _QuickAssistState extends State<QuickAssist> with WidgetsBindingObserver {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Row(
+          Expanded(
+            child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Expanded(
@@ -226,7 +245,7 @@ class _QuickAssistState extends State<QuickAssist> with WidgetsBindingObserver {
               IconCircle(icon: Ic.close, size: 34, tooltip: 'Close', onTap: _close),
             ],
           ),
-          const Spacer(),
+          ),
           Padding(padding: const EdgeInsets.only(bottom: 14), child: _composerWidget(listenOnStart: false)),
         ],
       ),
