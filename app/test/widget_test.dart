@@ -1,9 +1,9 @@
-import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pasiphae/account.dart';
 import 'package:pasiphae/core_api.dart';
 import 'package:pasiphae/main.dart';
+import 'package:pasiphae/ui/icons.dart';
 
 void main() {
   const channel = MethodChannel('pasiphae/core');
@@ -66,8 +66,11 @@ void main() {
   });
 
   testWidgets('now feed shows what Claude did', (tester) async {
+    tester.view.physicalSize = const Size(1200, 4000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
     await pumpWith(tester, base);
-    expect(find.text('NOW'), findsOneWidget);
+    expect(find.text('Now'), findsOneWidget);
     expect(find.text('Tapped “Send” in Whatsapp'), findsOneWidget);
   });
 
@@ -79,6 +82,9 @@ void main() {
   });
 
   testWidgets('fresh install lists every setup step', (tester) async {
+    tester.view.physicalSize = const Size(1200, 4000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
     await pumpWith(tester, {
       ...base,
       'serviceOn': false,
@@ -98,12 +104,12 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     await pumpWith(tester, base);
-    await tester.tap(find.text('Apps'));
+    await tester.tap(find.bySemanticsLabel('Apps'));
     await tester.pump(const Duration(milliseconds: 400));
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.text('WhatsApp'), findsOneWidget);
     expect(find.text('Ask me (default)'), findsOneWidget);
-    expect(find.byIcon(Icons.lock_rounded), findsOneWidget);
+    expect(find.byIcon(Ic.lock), findsOneWidget);
   });
 
   test('audit lines parse', () {
@@ -137,7 +143,7 @@ void main() {
 
   testWidgets('ask tab on a private relay points to your Claude', (tester) async {
     await pumpWith(tester, base);
-    await tester.tap(find.text('Ask'));
+    await tester.tap(find.bySemanticsLabel('Ask Pasiphae'));
     await tester.pumpAndSettle();
     expect(find.text('Use your Claude app'), findsOneWidget);
   });

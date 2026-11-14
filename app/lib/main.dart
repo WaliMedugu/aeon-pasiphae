@@ -11,9 +11,10 @@ import 'screens/assistant_screen.dart';
 import 'screens/home_screen.dart';
 import 'screens/onboarding.dart';
 import 'screens/pair_sheet.dart';
-import 'screens/settings_screen.dart';
+import 'screens/profile_screen.dart';
 import 'ui/theme.dart';
 import 'ui/widgets.dart';
+import 'ui/icons.dart';
 
 /// Pasiphae's control panel. The phone-control core is native Kotlin and keeps
 /// working when this UI isn't running; this app only shows and changes its state.
@@ -151,12 +152,14 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
         status: s,
         recent: _recent,
         onChanged: _refresh,
-        onOpenActivity: () => setState(() => _tab = 3),
+        onOpenActivity: () => setState(() => _tab = 1),
+        onAsk: () => setState(() => _tab = 2),
+        onProfile: () => setState(() => _tab = 4),
       ),
+      ActivityScreen(api: widget.api),
       AssistantScreen(api: widget.api, status: s, bottomSpace: navSpace),
       AppsScreen(api: widget.api, status: s, onChanged: _refresh),
-      ActivityScreen(api: widget.api),
-      SettingsScreen(api: widget.api, status: s, onChanged: _refresh),
+      ProfileScreen(api: widget.api, status: s, onChanged: _refresh),
     ];
     return Scaffold(
       extendBody: true,
@@ -187,16 +190,13 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
               child: OrbitNav(
                 index: _tab,
                 onSelect: (i) => setState(() => _tab = i),
+                glow: 2,
                 items: [
-                  (
-                    Icons.brightness_3_rounded,
-                    'Home',
-                    s?.pendingApprovals ?? 0,
-                  ),
-                  (Icons.auto_awesome_rounded, 'Ask', 0),
-                  (Icons.grid_view_rounded, 'Apps', 0),
-                  (Icons.timeline_rounded, 'Activity', 0),
-                  (Icons.tune_rounded, 'Settings', 0),
+                  (Ic.home, Ic.homeOn, 'Home', s?.pendingApprovals ?? 0),
+                  (Ic.activity, Ic.activityOn, 'Activity', 0),
+                  (Ic.ask, Ic.askOn, 'Ask Pasiphae', 0),
+                  (Ic.apps, Ic.apps, 'Apps', 0),
+                  (Ic.profile, Ic.profileOn, 'Profile', 0),
                 ],
               ),
             ),

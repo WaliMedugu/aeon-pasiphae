@@ -1,12 +1,11 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import '../account.dart';
 import '../core_api.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
-import 'onboarding.dart';
 import 'pair_sheet.dart';
+import '../ui/icons.dart';
 
 /// Relay, connected Claude apps, what Claude knows about you, USB control.
 class SettingsScreen extends StatefulWidget {
@@ -83,71 +82,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
-  Future<void> _signOut() async {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (c) => AlertDialog(
-        title: const Text('Sign out?'),
-        content: const Text('This phone is unlinked from your account. Claude and the assistant can’t use it until you sign in again.'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
-          TextButton(onPressed: () => Navigator.pop(c, true), child: const Text('Sign out', style: TextStyle(color: Orbit.rose))),
-        ],
-      ),
-    );
-    if (ok == true) {
-      await widget.api.unpair();
-      await Account.instance.signOut();
-      widget.onChanged();
-    }
-  }
-
-  List<Widget> _account() {
-    final acct = Account.instance;
-    final mcp = acct.config?.mcpUrl ?? '';
-    return [
-      const SectionLabel('Account'),
-      GlassCard(
-        padding: const EdgeInsets.fromLTRB(16, 6, 12, 6),
-        child: Column(
-          children: [
-            OrbitRow(
-              icon: acct.signedIn ? Icons.person_rounded : Icons.person_off_rounded,
-              iconColor: acct.signedIn ? Orbit.mint : Orbit.inkFaint,
-              title: acct.email ?? (acct.signedIn ? 'Signed in' : 'Not signed in'),
-              subtitle: acct.signedIn ? 'Free beta' : 'Sign in to link this phone',
-              trailing: acct.signedIn
-                  ? TextButton(onPressed: _signOut, child: const Text('Sign out', style: TextStyle(color: Orbit.rose)))
-                  : TextButton(
-                      onPressed: () async {
-                        await showOnboarding(context, widget.api, start: OnboardingStep.account);
-                        widget.onChanged();
-                      },
-                      child: const Text('Sign in'),
-                    ),
-            ),
-            if (mcp.isNotEmpty) ...[
-              const Divider(),
-              OrbitRow(
-                icon: Icons.hub_rounded,
-                title: 'Use with your own Claude',
-                subtitle: 'Settings › Connectors › Add custom connector: $mcp',
-                trailing: IconButton(
-                  tooltip: 'Copy connector URL',
-                  icon: const Icon(Icons.copy_rounded, size: 20, color: Orbit.violet),
-                  onPressed: () {
-                    Clipboard.setData(ClipboardData(text: mcp));
-                    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Copied. Paste it in Claude.')));
-                  },
-                ),
-              ),
-            ],
-          ],
-        ),
-      ),
-    ];
-  }
-
   @override
   Widget build(BuildContext context) {
     final s = widget.status;
@@ -157,17 +91,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
     return ListView(
       padding: const EdgeInsets.fromLTRB(20, 8, 20, 120),
       children: [
-        const ScreenTitle('Settings'),
+        ScreenTitle(
+          'Settings',
+          leading: Navigator.of(context).canPop() ? IconCircle(icon: Ic.back, tooltip: 'Back', onTap: () => Navigator.of(context).pop()) : null,
+        ),
 
         // ── relay ──
-        if (Account.instance.hosted) ..._account(),
         SectionLabel(Account.instance.hosted ? 'Connection' : 'Relay'),
         GlassCard(
           padding: const EdgeInsets.fromLTRB(16, 6, 12, 6),
           child: Column(
             children: [
               OrbitRow(
-                icon: online ? Icons.cloud_done_rounded : Icons.cloud_off_rounded,
+                icon: online ? Ic.online : Ic.offline,
                 iconColor: online ? Orbit.mint : Orbit.inkFaint,
                 title: s?.paired == true ? s!.relayHost : 'Not paired',
                 subtitle: switch (s?.relayState) {
@@ -196,28 +132,28 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ),
 
         // ── connected Claude apps ──
-        SectionLabel('Connected Claude apps', trailing: GestureDetector(onTap: online ? _loadGrants : null, child: Icon(Icons.refresh_rounded, size: 18, color: online ? Orbit.violet : Orbit.inkFaint))),
+        SectionLabel('Connected Claude apps', trailing: GestureDetector(onTap: online ? _loadGrants : null, child: Icon(Ic.refresh, size: 18, color: online ? Orbit.violet : Orbit.inkFaint))),
         GlassCard(
           padding: const EdgeInsets.fromLTRB(16, 6, 12, 6),
           child: !online
-              ? const OrbitRow(icon: Icons.key_off_rounded, iconColor: Orbit.inkFaint, title: 'Connect to your relay to see them')
+              ? const OrbitRow(icon: Ic.blocked, iconColor: Orbit.inkFaint, title: 'Connect to your relay to see them')
               : FutureBuilder<List<Grant>>(
                   future: _grants,
                   builder: (context, snap) {
                     if (_grants == null || snap.connectionState != ConnectionState.done) {
                       return const Padding(padding: EdgeInsets.all(16), child: LinearProgressIndicator());
                     }
-                    if (snap.hasError) return OrbitRow(icon: Icons.error_outline_rounded, iconColor: Orbit.rose, title: 'Couldn’t load', subtitle: '${snap.error}');
+                    if (snap.hasError) return OrbitRow(icon: Ic.warning, iconColor: Orbit.rose, title: 'Couldn’t load', subtitle: '${snap.error}');
                     final list = snap.data ?? const [];
                     if (list.isEmpty) {
-                      return const OrbitRow(icon: Icons.key_rounded, title: 'None yet', subtitle: 'Add Pasiphae as a connector in Claude; you’ll approve it here.');
+                      return const OrbitRow(icon: Ic.key, title: 'None yet', subtitle: 'Add Pasiphae as a connector in Claude; you’ll approve it here.');
                     }
                     return Column(
                       children: [
                         for (final (i, g) in list.indexed) ...[
                           if (i > 0) const Divider(),
                           OrbitRow(
-                            icon: Icons.key_rounded,
+                            icon: Ic.key,
                             iconColor: Orbit.mint,
                             title: g.client,
                             subtitle: g.createdAt == null ? null : 'Since ${g.createdAt!.toLocal().toString().substring(0, 16)}',
@@ -237,7 +173,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ),
 
         // ── memory ──
-        SectionLabel('About you', trailing: GestureDetector(onTap: () => _addNote('me'), child: const Icon(Icons.add_rounded, size: 20, color: Orbit.violet))),
+        SectionLabel('About you', trailing: GestureDetector(onTap: () => _addNote('me'), child: const Icon(Ic.add, size: 20, color: Orbit.violet))),
         _Notes(
           scope: 'me',
           notes: me,
@@ -262,7 +198,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         GlassCard(
           padding: const EdgeInsets.fromLTRB(16, 6, 8, 6),
           child: OrbitRow(
-            icon: Icons.usb_rounded,
+            icon: Ic.usb,
             title: 'USB control',
             subtitle: 'Lets Claude Code on a computer with USB debugging access use this phone. Applies next time Pasiphae starts.',
             trailing: Switch(
@@ -298,7 +234,7 @@ class _Notes extends StatelessWidget {
     return GlassCard(
       padding: const EdgeInsets.fromLTRB(16, 6, 8, 6),
       child: notes.isEmpty
-          ? OrbitRow(icon: Icons.edit_note_rounded, title: 'Nothing yet', subtitle: empty)
+          ? OrbitRow(icon: Ic.note, title: 'Nothing yet', subtitle: empty)
           : Column(
               children: [
                 for (final (i, n) in notes.indexed) ...[
@@ -307,7 +243,7 @@ class _Notes extends StatelessWidget {
                     dense: true,
                     title: n,
                     trailing: IconButton(
-                      icon: const Icon(Icons.close_rounded, size: 18, color: Orbit.inkFaint),
+                      icon: const Icon(Ic.close, size: 18, color: Orbit.inkFaint),
                       tooltip: 'Remove',
                       onPressed: () async {
                         await api.memoryRemove(scope, i);

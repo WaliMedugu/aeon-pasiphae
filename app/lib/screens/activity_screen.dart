@@ -4,6 +4,7 @@ import '../core_api.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
 import 'home_screen.dart' show describe, detailLine, entryIcon;
+import '../ui/icons.dart';
 
 /// Everything Claude did on this phone, as a timeline. Stored only on the phone.
 class ActivityScreen extends StatefulWidget {
@@ -60,7 +61,7 @@ class _ActivityScreenState extends State<ActivityScreen> {
             subtitle: 'Every step Claude took here. Kept only on this phone.',
             trailing: IconButton(
               onPressed: entries == null || entries.isEmpty ? null : _clear,
-              icon: const Icon(Icons.delete_sweep_rounded, color: Orbit.inkFaint),
+              icon: const Icon(Ic.broom, color: Orbit.inkFaint),
               tooltip: 'Clear',
             ),
           ),
@@ -157,7 +158,7 @@ class _Empty extends StatelessWidget {
       padding: const EdgeInsets.all(28),
       child: Column(
         children: [
-          const Icon(Icons.nights_stay_rounded, size: 40, color: Orbit.inkFaint),
+          const Icon(Ic.moon, size: 40, color: Orbit.inkFaint),
           const SizedBox(height: 12),
           Text('Quiet sky', style: Theme.of(context).textTheme.titleLarge),
           const SizedBox(height: 6),

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../core_api.dart';
+import '../ui/icons.dart';
 
 /// Pair with a relay. Pre-filled from a pasiphae://pair link, but always
 /// confirmed by you: it shows exactly which relay will get control.
@@ -83,7 +84,7 @@ class _PairSheetState extends State<_PairSheet> {
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Icon(Icons.shield_moon_rounded, color: Color(0xFFFFB547)),
+                  const Icon(Ic.moon, color: Color(0xFFFFB547)),
                   const SizedBox(width: 12),
                   Expanded(
                     child: Text(

@@ -8,6 +8,7 @@ import '../ui/theme.dart';
 import '../ui/widgets.dart';
 import 'onboarding.dart';
 import 'pair_sheet.dart';
+import '../ui/icons.dart';
 
 /// The moon, the state in plain words, one-tap Pause, what Claude just did,
 /// and whatever setup is left. Everything you need at a glance.
@@ -19,6 +20,8 @@ class HomeScreen extends StatelessWidget {
     required this.recent,
     required this.onChanged,
     required this.onOpenActivity,
+    this.onAsk,
+    this.onProfile,
   });
 
   final CoreApi api;
@@ -26,6 +29,8 @@ class HomeScreen extends StatelessWidget {
   final List<AuditEntry> recent;
   final VoidCallback onChanged;
   final VoidCallback onOpenActivity;
+  final VoidCallback? onAsk;
+  final VoidCallback? onProfile;
 
   @override
   Widget build(BuildContext context) {
@@ -36,7 +41,7 @@ class HomeScreen extends StatelessWidget {
     return ListView(
       padding: const EdgeInsets.fromLTRB(20, 8, 20, 120),
       children: [
-        _TopBar(status: s),
+        _TopBar(status: s, onProfile: onProfile),
         const SizedBox(height: 4),
         Center(child: PresenceOrb(state: view.orb, size: 250)),
         AnimatedSwitcher(
@@ -55,6 +60,8 @@ class HomeScreen extends StatelessWidget {
         ),
         const SizedBox(height: 26),
         if (s.serviceOn) _PauseButton(api: api, paused: s.paused, onChanged: onChanged),
+        const SizedBox(height: 14),
+        _QuickStart(onAsk: onAsk, onActivity: onOpenActivity),
         if (s.pendingApprovals > 0) ...[
           const SizedBox(height: 14),
           _ApprovalsBanner(api: api, count: s.pendingApprovals),
@@ -69,9 +76,9 @@ class HomeScreen extends StatelessWidget {
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
           child: Column(
             children: const [
-              OrbitRow(dense: true, icon: Icons.pause_circle_outline_rounded, title: 'Pause here, or in the Pasiphae notification'),
-              OrbitRow(dense: true, icon: Icons.volume_down_rounded, title: 'Volume-down three times quickly', subtitle: 'Works from any app on most phones. Try it once on yours.'),
-              OrbitRow(dense: true, icon: Icons.crop_free_rounded, title: 'A violet glow around the screen means Claude is acting'),
+              OrbitRow(dense: true, icon: Ic.pauseCircle, title: 'Pause here, or in the Pasiphae notification'),
+              OrbitRow(dense: true, icon: Ic.volume, title: 'Volume-down three times quickly', subtitle: 'Works from any app on most phones. Try it once on yours.'),
+              OrbitRow(dense: true, icon: Ic.frame, title: 'A violet glow around the screen means Claude is acting'),
             ],
           ),
         ),
@@ -102,9 +109,10 @@ class _StateView {
 }
 
 class _TopBar extends StatelessWidget {
-  const _TopBar({required this.status});
+  const _TopBar({required this.status, this.onProfile});
 
   final CoreStatus status;
+  final VoidCallback? onProfile;
 
   @override
   Widget build(BuildContext context) {
@@ -113,37 +121,63 @@ class _TopBar extends StatelessWidget {
       padding: const EdgeInsets.only(top: 6),
       child: Row(
         children: [
-          const Text('PASIPHAE', style: TextStyle(color: Orbit.ink, fontSize: 13, letterSpacing: 5, fontWeight: FontWeight.w700)),
+          const LogoMark(size: 34),
+          const SizedBox(width: 10),
+          const Text('Pasiphae', style: TextStyle(color: Orbit.ink, fontSize: 21, fontWeight: FontWeight.w500, letterSpacing: -0.6)),
           const Spacer(),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-            decoration: BoxDecoration(
-              color: Orbit.glass,
-              borderRadius: BorderRadius.circular(20),
-              border: Border.all(color: Orbit.hairline),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
+          Pill(
+            online ? 'Linked' : (status.paused ? 'Paused' : (status.paired ? 'Offline' : 'Local')),
+            color: online ? Orbit.mint : (status.paused ? Orbit.amber : Orbit.inkSoft),
+          ),
+          const SizedBox(width: 10),
+          IconCircle(icon: Ic.profile, size: 42, tooltip: 'Profile', onTap: onProfile),
+        ],
+      ),
+    );
+  }
+}
+
+/// Things you can start, lit from inside (like the reference's program cards).
+class _QuickStart extends StatelessWidget {
+  const _QuickStart({this.onAsk, required this.onActivity});
+
+  final VoidCallback? onAsk;
+  final VoidCallback onActivity;
+
+  @override
+  Widget build(BuildContext context) {
+    Widget card(String title, String sub, IconData icon, Color color, VoidCallback? onTap, Alignment blob) => Expanded(
+          child: GlowCard(
+            height: 150,
+            color: color,
+            blobAlignment: blob,
+            onTap: onTap,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Container(
-                  width: 7,
-                  height: 7,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: online ? Orbit.mint : (status.paused ? Orbit.amber : Orbit.inkFaint),
-                    boxShadow: online ? [BoxShadow(color: Orbit.mint.withValues(alpha: 0.6), blurRadius: 8)] : null,
-                  ),
+                Row(
+                  children: [
+                    Expanded(child: Text(title, style: const TextStyle(fontSize: 16.5, fontWeight: FontWeight.w500, color: Orbit.ink, letterSpacing: -0.3))),
+                    Container(
+                      width: 30,
+                      height: 30,
+                      decoration: BoxDecoration(shape: BoxShape.circle, border: Border.all(color: Colors.white24)),
+                      child: Icon(icon, size: 15, color: Orbit.ink),
+                    ),
+                  ],
                 ),
-                const SizedBox(width: 7),
-                Text(
-                  online ? 'LINKED' : (status.paired ? 'OFFLINE' : 'LOCAL'),
-                  style: const TextStyle(fontFamily: Orbit.mono, fontSize: 11, color: Orbit.inkSoft, letterSpacing: 1.2),
-                ),
+                const SizedBox(height: 4),
+                Text(sub, style: const TextStyle(fontSize: 12.5, color: Orbit.inkSoft)),
               ],
             ),
           ),
-        ],
-      ),
+        );
+    return Row(
+      children: [
+        card('Ask Pasiphae', 'Say or type it', Ic.ask, Orbit.violet, onAsk, const Alignment(0.1, 0.9)),
+        const SizedBox(width: 12),
+        card('What it did', 'Every tap, logged', Ic.activity, Orbit.mint, onActivity, const Alignment(-0.2, 1.0)),
+      ],
     );
   }
 }
@@ -180,7 +214,7 @@ class _PauseButton extends StatelessWidget {
           child: Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              Icon(paused ? Icons.play_arrow_rounded : Icons.pause_rounded, color: paused ? Orbit.space : Orbit.amber, size: 26),
+              Icon(paused ? Ic.play : Ic.pause, color: paused ? Orbit.space : Orbit.amber, size: 26),
               const SizedBox(width: 10),
               Text(
                 paused ? 'Resume Pasiphae' : 'Pause Pasiphae',
@@ -209,11 +243,11 @@ class _ApprovalsBanner extends StatelessWidget {
         if (list.isNotEmpty) await api.openApproval(list.first.id);
       },
       child: OrbitRow(
-        icon: Icons.front_hand_rounded,
+        icon: Ic.hand,
         iconColor: Orbit.amber,
         title: count == 1 ? 'Claude is waiting for your OK' : '$count requests need your OK',
         subtitle: 'Tap to review',
-        trailing: const Icon(Icons.chevron_right_rounded, color: Orbit.amber),
+        trailing: const Icon(Ic.chevron, color: Orbit.amber),
       ),
     );
   }
@@ -301,20 +335,20 @@ String? detailLine(AuditEntry e) {
 
 /// Icon for a whole entry: Home/Back get their own glyphs.
 IconData entryIcon(AuditEntry e) => switch ((e.op, e.targetWords)) {
-      ('key', 'home') => Icons.home_rounded,
-      ('key', 'back') => Icons.arrow_back_rounded,
+      ('key', 'home') => Ic.home,
+      ('key', 'back') => Ic.back,
       _ => opIcon(e.op),
     };
 
 IconData opIcon(String op) => switch (op) {
-      'tap' || 'long_press' => Icons.touch_app_rounded,
-      'type' => Icons.keyboard_rounded,
-      'open_app' || 'open_url' => Icons.open_in_new_rounded,
-      'scroll' || 'read' || 'swipe' => Icons.swap_vert_rounded,
-      'notification_reply' => Icons.reply_rounded,
-      'sign_in' => Icons.key_rounded,
-      'key' => Icons.keyboard_return_rounded,
-      _ => Icons.circle_outlined,
+      'tap' || 'long_press' => Ic.tap,
+      'type' => Ic.keyboard,
+      'open_app' || 'open_url' => Ic.external,
+      'scroll' || 'read' || 'swipe' => Ic.scroll,
+      'notification_reply' => Ic.reply,
+      'sign_in' => Ic.key,
+      'key' => Ic.enter,
+      _ => Ic.dot,
     };
 
 class _Checklist extends StatelessWidget {
@@ -329,21 +363,21 @@ class _Checklist extends StatelessWidget {
     final s = status;
     final hosted = Account.instance.config?.hosted == true;
     final items = <_Step>[
-      _Step(s.serviceOn, Icons.visibility_rounded, 'Wake Pasiphae', 'Accessibility › Installed apps › Pasiphae › On. This is how it sees and taps.', 'Open', api.openAccessibilitySettings),
+      _Step(s.serviceOn, Ic.eye, 'Wake Pasiphae', 'Accessibility › Installed apps › Pasiphae › On. This is how it sees and taps.', 'Open', api.openAccessibilitySettings),
       if (hosted)
-        _Step(s.accountLinked && Account.instance.signedIn, Icons.person_rounded, 'Sign in', 'Links this phone to your Pasiphae account. Free, no password.', 'Sign in', () async {
+        _Step(s.accountLinked && Account.instance.signedIn, Ic.user, 'Sign in', 'Links this phone to your Pasiphae account. Free, no password.', 'Sign in', () async {
           await showOnboarding(context, api, start: OnboardingStep.account);
           onChanged();
         })
       else
-        _Step(s.paired, Icons.link_rounded, 'Pair with your relay', 'Your private bridge to Claude. `npm run setup` prints a link.', 'Pair', () async {
+        _Step(s.paired, Ic.link, 'Pair with your relay', 'Your private bridge to Claude. `npm run setup` prints a link.', 'Pair', () async {
           await showPairSheet(context, api);
           onChanged();
         }),
-      _Step(s.notificationPermission && s.notificationsAllowed, Icons.notifications_rounded, 'Allow notifications', 'For the Pause button and approval requests.', 'Allow',
+      _Step(s.notificationPermission && s.notificationsAllowed, Ic.bell, 'Allow notifications', 'For the Pause button and approval requests.', 'Allow',
           s.notificationPermission ? api.openAppSettings : api.requestNotificationPermission),
-      _Step(s.batteryExempt, Icons.bolt_rounded, 'Stay reachable', 'Keeps the link alive with the screen off. On Samsung also set Battery to Unrestricted.', 'Allow', api.requestBatteryExemption),
-      _Step(s.notificationAccess, Icons.mark_chat_read_rounded, 'Notification access', 'Read and reply to messages without opening apps. The fastest path.', 'Open', api.openNotificationAccessSettings),
+      _Step(s.batteryExempt, Ic.bolt, 'Stay reachable', 'Keeps the link alive with the screen off. On Samsung also set Battery to Unrestricted.', 'Allow', api.requestBatteryExemption),
+      _Step(s.notificationAccess, Ic.chat, 'Notification access', 'Read and reply to messages without opening apps. The fastest path.', 'Open', api.openNotificationAccessSettings),
     ];
     final done = items.where((i) => i.done).length;
     if (done == items.length) return const SizedBox.shrink();

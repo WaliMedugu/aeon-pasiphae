@@ -11,6 +11,7 @@ import '../ui/orb.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
 import 'pair_sheet.dart';
+import '../ui/icons.dart';
 
 enum OnboardingStep { welcome, account, permissions, connect }
 
@@ -97,7 +98,7 @@ class _OnboardingState extends State<Onboarding> {
                       IconButton(
                         tooltip: 'Back',
                         onPressed: () => _go(OnboardingStep.values[_step.index - 1]),
-                        icon: const Icon(Icons.arrow_back_rounded, color: Orbit.inkSoft),
+                        icon: const Icon(Ic.back, color: Orbit.inkSoft),
                       )
                     else
                       const SizedBox(width: 48),
@@ -202,9 +203,9 @@ class _Welcome extends StatelessWidget {
           padding: EdgeInsets.fromLTRB(16, 8, 16, 8),
           child: Column(
             children: [
-              OrbitRow(dense: true, icon: Icons.front_hand_rounded, iconColor: Orbit.amber, title: 'You approve anything that sends', subtitle: 'Messages, posts and sign-ins wait for your OK.'),
-              OrbitRow(dense: true, icon: Icons.lock_rounded, iconColor: Orbit.mint, title: 'Your passwords stay yours', subtitle: 'Password fields, banking and authenticator apps are off limits.'),
-              OrbitRow(dense: true, icon: Icons.pause_circle_rounded, title: 'Stop it in one tap', subtitle: 'Pause from the notification, or press volume-down three times.'),
+              OrbitRow(dense: true, icon: Ic.hand, iconColor: Orbit.amber, title: 'You approve anything that sends', subtitle: 'Messages, posts and sign-ins wait for your OK.'),
+              OrbitRow(dense: true, icon: Ic.lock, iconColor: Orbit.mint, title: 'Your passwords stay yours', subtitle: 'Password fields, banking and authenticator apps are off limits.'),
+              OrbitRow(dense: true, icon: Ic.pauseCircle, title: 'Stop it in one tap', subtitle: 'Pause from the notification, or press volume-down three times.'),
             ],
           ),
         ),
@@ -314,7 +315,7 @@ class _AccountStepState extends State<_AccountStep> {
         button: FilledButton(onPressed: widget.onNext, child: const Text('Continue')),
         children: [
           const SizedBox(height: 40),
-          const Center(child: Icon(Icons.verified_rounded, size: 64, color: Orbit.mint)),
+          const Center(child: Icon(Ic.verified, size: 64, color: Orbit.mint)),
           const SizedBox(height: 18),
           Text('This phone is linked', style: t.headlineMedium, textAlign: TextAlign.center),
           const SizedBox(height: 8),
@@ -332,7 +333,7 @@ class _AccountStepState extends State<_AccountStep> {
             const SizedBox(height: 18),
             Text('Reaching Pasiphae…', style: t.bodyLarge, textAlign: TextAlign.center),
           ] else ...[
-            const Center(child: Icon(Icons.cloud_off_rounded, size: 56, color: Orbit.inkFaint)),
+            const Center(child: Icon(Ic.offline, size: 56, color: Orbit.inkFaint)),
             const SizedBox(height: 16),
             Text('Can’t reach Pasiphae', style: t.headlineSmall, textAlign: TextAlign.center),
             const SizedBox(height: 8),
@@ -414,7 +415,7 @@ class _GoogleButton extends StatelessWidget {
       style: FilledButton.styleFrom(backgroundColor: Colors.white, foregroundColor: const Color(0xFF1F1F1F)),
       icon: busy
           ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2.4, color: Color(0xFF1F1F1F)))
-          : const Text('G', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 19, color: Color(0xFF4285F4))),
+          : const GoogleMark(),
       label: const Text('Continue with Google'),
     );
   }
@@ -456,18 +457,18 @@ class _PermissionsStep extends StatelessWidget {
     final s = status;
     final eyes = s?.serviceOn == true;
     final rows = [
-      (eyes, Icons.visibility_rounded, 'Let Pasiphae see and tap', 'Accessibility › Installed apps › Pasiphae › On', 'Open', api.openAccessibilitySettings, true),
+      (eyes, Ic.eye, 'Let Pasiphae see and tap', 'Accessibility › Installed apps › Pasiphae › On', 'Open', api.openAccessibilitySettings, true),
       (
         s != null && s.notificationPermission && s.notificationsAllowed,
-        Icons.notifications_rounded,
+        Ic.bell,
         'Notifications',
         'For approvals, the Pause button and replies',
         'Allow',
         s?.notificationPermission == true ? api.openAppSettings : api.requestNotificationPermission,
         false,
       ),
-      (s?.batteryExempt == true, Icons.bolt_rounded, 'Stay reachable', 'Works with the screen off. On Samsung also set Battery › Unrestricted.', 'Allow', api.requestBatteryExemption, false),
-      (s?.notificationAccess == true, Icons.mark_chat_read_rounded, 'Read your notifications', 'Reply to messages without opening apps: fastest', 'Open', api.openNotificationAccessSettings, false),
+      (s?.batteryExempt == true, Ic.bolt, 'Stay reachable', 'Works with the screen off. On Samsung also set Battery › Unrestricted.', 'Allow', api.requestBatteryExemption, false),
+      (s?.notificationAccess == true, Ic.chat, 'Read your notifications', 'Reply to messages without opening apps: fastest', 'Open', api.openNotificationAccessSettings, false),
     ];
     final done = rows.where((r) => r.$1).length;
     return _Page(
@@ -487,7 +488,7 @@ class _PermissionsStep extends StatelessWidget {
             children: [
               for (final (ok, icon, title, why, action, onTap, required) in rows)
                 OrbitRow(
-                  icon: ok ? Icons.check_rounded : icon,
+                  icon: ok ? Ic.check : icon,
                   iconColor: ok ? Orbit.mint : (required ? Orbit.violet : Orbit.inkSoft),
                   title: title,
                   subtitle: why,
@@ -535,7 +536,7 @@ class _ConnectStep extends StatelessWidget {
             children: [
               Row(
                 children: [
-                  const Icon(Icons.auto_awesome_rounded, color: Orbit.violet),
+                  const Icon(Ic.ask, color: Orbit.violet),
                   const SizedBox(width: 10),
                   Expanded(child: Text('Pasiphae Assistant', style: t.titleMedium)),
                   if (assistant) const _Chip('Ready', Orbit.mint),
@@ -558,7 +559,7 @@ class _ConnectStep extends StatelessWidget {
             children: [
               Row(
                 children: [
-                  const Icon(Icons.hub_rounded, color: Orbit.inkSoft),
+                  const Icon(Ic.graph, color: Orbit.inkSoft),
                   const SizedBox(width: 10),
                   Expanded(child: Text('Your own Claude', style: t.titleMedium)),
                   const _Chip('Optional', Orbit.inkFaint),
@@ -577,7 +578,7 @@ class _ConnectStep extends StatelessWidget {
                     ),
                     IconButton(
                       tooltip: 'Copy',
-                      icon: const Icon(Icons.copy_rounded, size: 20, color: Orbit.violet),
+                      icon: const Icon(Ic.copy, size: 20, color: Orbit.violet),
                       onPressed: () {
                         Clipboard.setData(ClipboardData(text: mcp));
                         HapticFeedback.lightImpact();
@@ -592,7 +593,7 @@ class _ConnectStep extends StatelessWidget {
                 alignment: Alignment.centerRight,
                 child: TextButton.icon(
                   onPressed: () => launchUrl(Uri.parse('https://claude.ai/settings/connectors'), mode: LaunchMode.externalApplication),
-                  icon: const Icon(Icons.open_in_new_rounded, size: 18),
+                  icon: const Icon(Ic.external, size: 18),
                   label: const Text('Open Claude'),
                 ),
               ),

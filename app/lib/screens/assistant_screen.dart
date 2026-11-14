@@ -9,6 +9,7 @@ import '../ui/orb.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
 import 'onboarding.dart';
+import '../ui/icons.dart';
 
 /// Ask Pasiphae: the built-in assistant. You type; it uses the phone the same
 /// way Claude does over MCP, and you watch each step go by.
@@ -37,6 +38,9 @@ class AssistantSession extends ChangeNotifier {
   String? step;
   int steps = 0;
   String? quota;
+
+  /// Free requests left today (known after the first one).
+  int? left;
 
   bool get running => _run != null;
   bool get _away => WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed;
@@ -69,7 +73,10 @@ class AssistantSession extends ChangeNotifier {
         _fail(message);
         return;
       case AssistantDone(:final used, :final limit):
-        if (limit > 0) quota = '${(limit - used).clamp(0, limit)} of $limit left today';
+        if (limit > 0) {
+          left = (limit - used).clamp(0, limit);
+          quota = '$left of $limit left today';
+        }
     }
     notifyListeners();
   }
@@ -165,7 +172,7 @@ class _AssistantScreenState extends State<AssistantScreen> {
             subtitle: _s.quota ?? 'Pasiphae uses your phone for you',
             trailing: chat.isEmpty || running
                 ? null
-                : IconButton(tooltip: 'Clear chat', onPressed: _s.clear, icon: const Icon(Icons.delete_sweep_rounded, color: Orbit.inkFaint)),
+                : IconButton(tooltip: 'Clear chat', onPressed: _s.clear, icon: const Icon(Ic.broom, color: Orbit.inkFaint)),
           ),
         ),
         Expanded(
@@ -202,14 +209,14 @@ class _AssistantScreenState extends State<AssistantScreen> {
   Widget? _blocker(Account acct) {
     if (!acct.hosted) {
       return _Notice(
-        icon: Icons.hub_rounded,
+        icon: Ic.graph,
         title: 'Use your Claude app',
         body: 'This phone is linked to a private Pasiphae server without the built-in assistant. Ask Claude (with the Pasiphae connector) instead.',
       );
     }
     if (!acct.signedIn) {
       return _Notice(
-        icon: Icons.person_rounded,
+        icon: Ic.user,
         title: 'Sign in to ask',
         body: 'The assistant runs on your Pasiphae account. It takes a minute and no password.',
         action: 'Sign in',
@@ -218,14 +225,14 @@ class _AssistantScreenState extends State<AssistantScreen> {
     }
     if (acct.config?.assistant != true) {
       return const _Notice(
-        icon: Icons.hourglass_top_rounded,
+        icon: Ic.hourglass,
         title: 'Not switched on yet',
         body: 'The assistant isn’t enabled on this server yet. Your own Claude works in the meantime.',
       );
     }
     if (widget.status != null && !widget.status!.serviceOn) {
       return _Notice(
-        icon: Icons.visibility_off_rounded,
+        icon: Ic.eyeOff,
         title: 'Pasiphae is asleep',
         body: 'Turn it on in Accessibility settings so it can see and tap.',
         action: 'Open settings',
@@ -389,7 +396,7 @@ class _Composer extends StatelessWidget {
                   color: running ? Orbit.amber.withValues(alpha: 0.18) : Orbit.violet,
                   border: running ? Border.all(color: Orbit.amber.withValues(alpha: 0.6)) : null,
                 ),
-                child: Icon(running ? Icons.stop_rounded : Icons.arrow_upward_rounded, color: running ? Orbit.amber : Orbit.space),
+                child: Icon(running ? Ic.stop : Ic.send, color: running ? Orbit.amber : Orbit.space),
               ),
             ),
           ),

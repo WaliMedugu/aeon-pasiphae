@@ -115,6 +115,19 @@ class Account {
   bool get signedIn => session != null;
   String? get email => session?.user.email;
 
+  /// From Google: display name and profile photo.
+  String? get name {
+    final m = session?.user.userMetadata;
+    final n = m?['full_name'] ?? m?['name'];
+    return n is String && n.trim().isNotEmpty ? n.trim() : null;
+  }
+
+  String? get avatarUrl {
+    final m = session?.user.userMetadata;
+    final u = m?['avatar_url'] ?? m?['picture'];
+    return u is String && u.startsWith('https://') ? u : null;
+  }
+
   bool get onboarded => _prefs?.getBool('onboarded') ?? false;
   set onboarded(bool v) => _prefs?.setBool('onboarded', v);
 

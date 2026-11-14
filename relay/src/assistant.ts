@@ -75,7 +75,10 @@ export async function handleAssistant(request: Request, env: Env): Promise<Respo
       });
       await send("reply", { text: reply });
     } catch (e) {
-      if (!(e instanceof Stopped)) await send("error", { message: friendlyError(e) });
+      if (!(e instanceof Stopped)) {
+        console.error("assistant failed:", e instanceof Anthropic.APIError ? `${e.status} ${e.message}` : String(e));
+        await send("error", { message: friendlyError(e) });
+      }
     } finally {
       clearInterval(ping);
       await send("done", { used: quota.used, limit: quota.limit });

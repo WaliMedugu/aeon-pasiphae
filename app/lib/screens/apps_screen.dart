@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import '../core_api.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
+import '../ui/icons.dart';
 
 /// Per-app trust: what makes remote use both fast and safe. Everyday apps you
 /// mark Trusted send without asking; everything else asks first.
@@ -26,10 +27,10 @@ Color trustColor(TrustLevel l) => switch (l) {
     };
 
 IconData trustIcon(TrustLevel l) => switch (l) {
-      TrustLevel.trusted => Icons.verified_rounded,
-      TrustLevel.ask => Icons.front_hand_rounded,
-      TrustLevel.readOnly => Icons.visibility_rounded,
-      TrustLevel.blocked => Icons.block_rounded,
+      TrustLevel.trusted => Ic.verified,
+      TrustLevel.ask => Ic.hand,
+      TrustLevel.readOnly => Ic.eye,
+      TrustLevel.blocked => Ic.blocked,
     };
 
 class _AppsScreenState extends State<AppsScreen> {
@@ -79,7 +80,7 @@ class _AppsScreenState extends State<AppsScreen> {
           GlassCard(
             padding: const EdgeInsets.fromLTRB(16, 4, 12, 4),
             child: OrbitRow(
-              icon: Icons.apps_rounded,
+              icon: Ic.apps,
               title: 'Default',
               subtitle: 'For apps you haven’t set',
               trailing: _LevelChip(
@@ -95,7 +96,7 @@ class _AppsScreenState extends State<AppsScreen> {
           ),
           const SizedBox(height: 18),
           TextField(
-            decoration: const InputDecoration(prefixIcon: Icon(Icons.search_rounded, color: Orbit.inkFaint), hintText: 'Search apps'),
+            decoration: const InputDecoration(prefixIcon: Icon(Ic.search, color: Orbit.inkFaint), hintText: 'Search apps'),
             style: const TextStyle(color: Orbit.ink),
             onChanged: (v) => setState(() => _query = v),
           ),
@@ -113,7 +114,7 @@ class _AppsScreenState extends State<AppsScreen> {
                       title: a.label,
                       subtitle: a.locked ? 'Always blocked: keeps passwords and codes private' : null,
                       trailing: a.locked
-                          ? const Icon(Icons.lock_rounded, color: Orbit.rose, size: 20)
+                          ? const Icon(Ic.lock, color: Orbit.rose, size: 20)
                           : _LevelChip(
                               value: a.level,
                               fallback: def,
