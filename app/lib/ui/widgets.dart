@@ -302,7 +302,7 @@ class Stat extends StatelessWidget {
       children: [
         Text(value, style: TextStyle(fontSize: 26, fontWeight: FontWeight.w400, letterSpacing: -0.8, color: dark ? Orbit.ink : Orbit.paperInk)),
         const SizedBox(height: 2),
-        Text(label, style: TextStyle(fontSize: 13, color: dark ? Orbit.inkFaint : Orbit.paperSoft)),
+        Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 13, color: dark ? Orbit.inkFaint : Orbit.paperSoft)),
       ],
     );
   }

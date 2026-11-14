@@ -130,8 +130,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
               const SizedBox(height: 24),
               Row(
                 children: [
-                  Expanded(child: Stat('${_actionsToday ?? '–'}', 'Actions today')),
-                  Expanded(child: Stat('${_trusted ?? '–'}', 'Trusted apps')),
+                  Expanded(child: Stat('${_actionsToday ?? '–'}', 'Done today')),
+                  Expanded(child: Stat('${_trusted ?? '–'}', 'Trusted')),
                   Expanded(child: Stat(left == null ? '–' : '$left', 'Asks left')),
                 ],
               ),

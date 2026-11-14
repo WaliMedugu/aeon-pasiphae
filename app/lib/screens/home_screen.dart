@@ -99,9 +99,9 @@ class _StateView {
     if (s.paused) return const _StateView(OrbState.paused, 'Paused', 'Claude can’t touch your phone until you resume.');
     if (s.acting) return const _StateView(OrbState.acting, 'Claude is acting', 'Watch the screen, or pause any time.');
     if (s.relayState == RelayState.online) {
-      return _StateView(OrbState.ready, 'Ready', 'Claude can use your phone from anywhere, through ${s.relayHost}.');
+      return const _StateView(OrbState.ready, 'Ready', 'Ask below, hold the power button, or use Claude from anywhere.');
     }
-    if (s.relayState == RelayState.connecting) return _StateView(OrbState.offline, 'Connecting', 'Reaching ${s.relayHost}…');
+    if (s.relayState == RelayState.connecting) return const _StateView(OrbState.offline, 'Connecting', 'Reaching Pasiphae…');
     if (s.paired) return _StateView(OrbState.offline, 'Out of range', s.relayError ?? 'Can’t reach your relay. Retrying by itself.');
     if (s.devLink) return const _StateView(OrbState.ready, 'USB only', 'Claude Code on your computer can use this phone. Pair a relay to use it from anywhere.');
     return const _StateView(OrbState.offline, 'Not linked', 'Sign in to use Pasiphae from anywhere: here, or from Claude.');
