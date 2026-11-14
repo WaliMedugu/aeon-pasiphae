@@ -1,3 +1,4 @@
+import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/material.dart';
 
 import '../account.dart';
@@ -97,6 +98,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ),
 
         // ── relay ──
+        if (Account.instance.hosted && Account.instance.config?.voice == true) ...[
+          const SectionLabel('Voice'),
+          GlassCard(
+            padding: const EdgeInsets.fromLTRB(16, 6, 12, 6),
+            child: OrbitRow(
+              icon: Ic.volume,
+              title: 'Pasiphae’s voice',
+              subtitle: '${_cap(Account.instance.voiceName)} · used when you speak to it',
+              trailing: const Icon(Ic.chevron, size: 18, color: Orbit.inkFaint),
+              onTap: () async {
+                await showModalBottomSheet<void>(context: context, isScrollControlled: true, showDragHandle: true, builder: (_) => const VoicePicker());
+                if (mounted) setState(() {});
+              },
+            ),
+          ),
+        ],
         SectionLabel(Account.instance.hosted ? 'Connection' : 'Relay'),
         GlassCard(
           padding: const EdgeInsets.fromLTRB(16, 6, 12, 6),
@@ -254,6 +271,78 @@ class _Notes extends StatelessWidget {
                 ],
               ],
             ),
+    );
+  }
+}
+
+String _cap(String s) => s.isEmpty ? s : '${s[0].toUpperCase()}${s.substring(1)}';
+
+/// Every Aura-2 voice, each with a play button to hear it first.
+class VoicePicker extends StatefulWidget {
+  const VoicePicker({super.key});
+
+  @override
+  State<VoicePicker> createState() => _VoicePickerState();
+}
+
+class _VoicePickerState extends State<VoicePicker> {
+  static const _voices = [
+    'luna', 'thalia', 'andromeda', 'helena', 'asteria', 'athena', 'aurora', 'iris', 'juno', 'hera', 'minerva', 'ophelia',
+    'phoebe', 'vesta', 'callista', 'cora', 'cordelia', 'delia', 'electra', 'harmonia', 'amalthea', 'pandora', 'theia',
+    'apollo', 'arcas', 'aries', 'atlas', 'draco', 'hermes', 'hyperion', 'janus', 'jupiter', 'mars', 'neptune', 'odysseus',
+    'orion', 'orpheus', 'pluto', 'saturn', 'zeus',
+  ];
+  final _player = AudioPlayer();
+  String? _loading;
+
+  @override
+  void dispose() {
+    _player.dispose();
+    super.dispose();
+  }
+
+  Future<void> _preview(String v) async {
+    setState(() => _loading = v);
+    final audio = await Account.instance.speak('Hi, I’m Pasiphae. Tell me what you need.', voice: v);
+    if (!mounted) return;
+    setState(() => _loading = null);
+    if (audio != null) await _player.play(BytesSource(audio, mimeType: 'audio/mpeg'));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final current = Account.instance.voiceName;
+    return SizedBox(
+      height: MediaQuery.sizeOf(context).height * 0.7,
+      child: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
+            child: Text('Choose a voice', style: Theme.of(context).textTheme.titleLarge),
+          ),
+          Expanded(
+            child: ListView(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+              children: [
+                for (final v in _voices)
+                  OrbitRow(
+                    dense: true,
+                    icon: v == current ? Ic.check : Ic.volume,
+                    iconColor: v == current ? Orbit.mint : null,
+                    title: _cap(v),
+                    onTap: () {
+                      Account.instance.voiceName = v;
+                      setState(() {});
+                    },
+                    trailing: _loading == v
+                        ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
+                        : IconCircle(icon: Ic.play, size: 36, tooltip: 'Hear ${_cap(v)}', onTap: () => _preview(v)),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

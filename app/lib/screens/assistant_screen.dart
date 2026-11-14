@@ -54,6 +54,9 @@ class AssistantSession extends ChangeNotifier {
   /// Where requests come from ('app' or 'sheet': the sheet asks for shorter answers).
   String surface = 'app';
   bool _speakReply = false;
+
+  /// Called when a spoken answer finishes playing (the sheet listens again).
+  VoidCallback? onSpokenDone;
   final _player = AudioPlayer();
 
   /// [spoken]: you said it out loud, so Pasiphae answers out loud too.
@@ -100,6 +103,8 @@ class AssistantSession extends ChangeNotifier {
     if (audio == null) return;
     try {
       await _player.play(BytesSource(audio, mimeType: 'audio/mpeg'));
+      await _player.onPlayerComplete.first.timeout(const Duration(seconds: 60));
+      onSpokenDone?.call();
     } catch (_) {}
   }
 

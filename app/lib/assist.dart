@@ -64,6 +64,7 @@ class _QuickAssistState extends State<QuickAssist> with WidgetsBindingObserver {
     _s.api = widget.api;
     _s.notify = false;
     _s.surface = 'sheet';
+    _s.onSpokenDone = _converse;
     _s.reload();
     _s.addListener(_changed);
     _input.addListener(_fitText);
@@ -136,6 +137,19 @@ class _QuickAssistState extends State<QuickAssist> with WidgetsBindingObserver {
       if (mounted) setState(() => _mode = _Mode.reply);
       _resizeForReply();
     }
+  }
+
+  /// Pasiphae finished saying its answer: bring the bar back with the reply,
+  /// listening for your response, like a conversation.
+  Future<void> _converse() async {
+    if (!mounted || _s.running) return;
+    _island = false;
+    await _sheet.invokeMethod('front');
+    _openReply();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final c = _composer.currentState;
+      if (c != null && !c.listening) c.listen();
+    });
   }
 
   void _openReply() {

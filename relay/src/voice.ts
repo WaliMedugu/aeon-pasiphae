@@ -61,10 +61,21 @@ export async function handleSpeak(request: Request, env: Env): Promise<Response>
   const user = await userFromToken(env, bearer(request));
   if (!user) return new Response("Sign in again.", { status: 401 });
   let text = "";
+  let speaker = "luna" as Ai_Cf_Deepgram_Aura_2_En_Input["speaker"];
   try {
-    text = String(((await request.json()) as { text?: unknown }).text ?? "").trim();
+    const body = (await request.json()) as { text?: unknown; speaker?: unknown };
+    text = String(body.text ?? "").trim();
+    if (typeof body.speaker === "string" && SPEAKERS.has(body.speaker)) speaker = body.speaker as typeof speaker;
   } catch {}
   if (!text) return new Response("Nothing to say.", { status: 400 });
-  const audio = (await env.AI.run("@cf/deepgram/aura-2-en", { text: text.slice(0, 600), speaker: "luna", encoding: "mp3" })) as unknown as ReadableStream;
+  const audio = (await env.AI.run("@cf/deepgram/aura-2-en", { text: text.slice(0, 600), speaker, encoding: "mp3" })) as unknown as ReadableStream;
   return new Response(audio, { headers: { "Content-Type": "audio/mpeg", "Cache-Control": "no-store" } });
 }
+
+/** Aura-2 English voices on Workers AI. */
+const SPEAKERS = new Set([
+  "amalthea", "andromeda", "apollo", "arcas", "aries", "asteria", "athena", "atlas", "aurora", "callista", "cora", "cordelia",
+  "delia", "draco", "electra", "harmonia", "helena", "hera", "hermes", "hyperion", "iris", "janus", "juno", "jupiter", "luna",
+  "mars", "minerva", "neptune", "odysseus", "ophelia", "orion", "orpheus", "pandora", "phoebe", "pluto", "saturn", "thalia",
+  "theia", "vesta", "zeus",
+]);

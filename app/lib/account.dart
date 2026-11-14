@@ -323,7 +323,11 @@ class Account {
   }
 
   /// Pasiphae's voice (Deepgram Aura-2 "luna"): MP3 of [text], or null.
-  Future<Uint8List?> speak(String text) async {
+  /// Which Aura-2 voice Pasiphae speaks with.
+  String get voiceName => _prefs?.getString('voice') ?? 'luna';
+  set voiceName(String v) => _prefs?.setString('voice', v);
+
+  Future<Uint8List?> speak(String text, {String? voice}) async {
     final token = await _token();
     if (token == null) return null;
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 8);
@@ -332,7 +336,7 @@ class Account {
       req.headers
         ..set(HttpHeaders.authorizationHeader, 'Bearer $token')
         ..contentType = ContentType.json;
-      req.add(utf8.encode(jsonEncode({'text': text})));
+      req.add(utf8.encode(jsonEncode({'text': text, 'speaker': voice ?? voiceName})));
       final res = await req.close().timeout(const Duration(seconds: 15));
       if (res.statusCode != 200) return null;
       final b = BytesBuilder(copy: false);
