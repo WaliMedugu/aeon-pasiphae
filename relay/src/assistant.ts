@@ -86,11 +86,12 @@ export async function handleAssistant(request: Request, env: Env, ctx: Execution
   // notification on the phone.
   const runId = crypto.randomUUID();
   const h = hub(env, user.id);
-  await send("run", { id: runId });
 
   // The loop runs while the response streams; the Worker keeps it alive until the stream closes.
+  // (Nothing may be written before the Response is returned: the stream would block.)
   const job = (async () => {
     try {
+      await send("run", { id: runId });
       const reply = await runAgent(env, user.id, history, body.surface === "sheet", async (status) => {
         if (await h.isStopped(runId)) throw new Stopped();
         await send("step", { text: status });
