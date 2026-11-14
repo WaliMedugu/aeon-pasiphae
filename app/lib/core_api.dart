@@ -35,6 +35,7 @@ class CoreApi {
   /// Power-button sheet: step behind the app you were in (Pasiphae keeps working).
   Future<void> moveToBack() => _channel.invokeMethod('moveToBack');
   Future<void> close() => _channel.invokeMethod('close');
+  Future<void> setWakeWord(bool enabled) => _channel.invokeMethod('setWakeWord', {'enabled': enabled});
   Future<void> openAssistantSettings() => _channel.invokeMethod('openAssistantSettings');
 
   /// Calls, silent mode, headphones: so the mic and the voice behave.
@@ -114,6 +115,7 @@ class CoreStatus {
     required this.defaultTrust,
     required this.pendingApprovals,
     this.assistantRole = false,
+    this.wakeWord = false,
     required this.device,
     required this.android,
   });
@@ -140,6 +142,7 @@ class CoreStatus {
         defaultTrust: TrustLevel.of('${m['defaultTrust']}') ?? TrustLevel.ask,
         pendingApprovals: (m['pendingApprovals'] as num?)?.toInt() ?? 0,
         assistantRole: m['assistantRole'] == true,
+        wakeWord: m['wakeWord'] == true,
         device: '${m['device'] ?? ''}',
         android: '${m['android'] ?? ''}',
       );
@@ -166,6 +169,9 @@ class CoreStatus {
 
   /// Pasiphae is the phone's digital assistant (long-press power opens it).
   final bool assistantRole;
+
+  /// "Hey Pasiphae" is switched on.
+  final bool wakeWord;
   final String device;
   final String android;
 

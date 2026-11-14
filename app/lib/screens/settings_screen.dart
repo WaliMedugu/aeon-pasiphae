@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 
 import '../account.dart';
 import '../core_api.dart';
+import '../voice.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
 import 'pair_sheet.dart';
@@ -111,6 +112,23 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 await showModalBottomSheet<void>(context: context, isScrollControlled: true, showDragHandle: true, builder: (_) => const VoicePicker());
                 if (mounted) setState(() {});
               },
+            ),
+          ),
+          const SizedBox(height: 10),
+          GlassCard(
+            padding: const EdgeInsets.fromLTRB(16, 6, 12, 6),
+            child: OrbitRow(
+              icon: Ic.mic,
+              title: '“Hey Pasiphae”',
+              subtitle: 'Say it to open the glass bar. Listens on this phone only, while the screen is on or it’s charging. Shows the mic dot and a quiet notification.',
+              trailing: Switch(
+                value: s?.wakeWord == true,
+                onChanged: (on) async {
+                  if (on && !await Voice.instance.init()) return; // needs the microphone
+                  await widget.api.setWakeWord(on);
+                  widget.onChanged();
+                },
+              ),
             ),
           ),
           const SizedBox(height: 10),

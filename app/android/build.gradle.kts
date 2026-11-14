@@ -2,6 +2,8 @@ allprojects {
     repositories {
         google()
         mavenCentral()
+        // sherpa-onnx (on-device "Hey Pasiphae" keyword spotting)
+        maven { url = uri("https://jitpack.io") }
     }
 }
 

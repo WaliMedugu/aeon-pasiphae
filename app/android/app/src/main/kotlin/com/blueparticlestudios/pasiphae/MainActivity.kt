@@ -54,6 +54,21 @@ open class MainActivity : FlutterActivity() {
         Pairing.parseLink(intent.data)?.let { pendingPair = it }
     }
 
+    // Pasiphae's own windows listen for themselves; the wake word steps aside.
+    override fun onResume() {
+        super.onResume()
+        com.blueparticlestudios.pasiphae.core.wake.WakeWordService.uiOpen = true
+        // Keep "Hey Pasiphae" running if it's on (Android needs the app visible to start it).
+        if (getSharedPreferences("pasiphae", MODE_PRIVATE).getBoolean("wake_word", false) && !com.blueparticlestudios.pasiphae.core.wake.WakeWordService.running) {
+            com.blueparticlestudios.pasiphae.core.wake.WakeWordService.start(this)
+        }
+    }
+
+    override fun onPause() {
+        com.blueparticlestudios.pasiphae.core.wake.WakeWordService.uiOpen = false
+        super.onPause()
+    }
+
     override fun onDestroy() {
         scope.cancel()
         super.onDestroy()
@@ -124,6 +139,12 @@ open class MainActivity : FlutterActivity() {
             "audioState" -> result.success(audioState())
             "audioFocus" -> result.success(requestFocus(call.argument<String>("kind") ?: "listen"))
             "audioRelease" -> { releaseFocus(); result.success(null) }
+            "setWakeWord" -> {
+                val on = call.argument<Boolean>("enabled") == true
+                getSharedPreferences("pasiphae", MODE_PRIVATE).edit().putBoolean("wake_word", on).apply()
+                if (on) com.blueparticlestudios.pasiphae.core.wake.WakeWordService.start(this) else com.blueparticlestudios.pasiphae.core.wake.WakeWordService.stop(this)
+                result.success(null)
+            }
             "notifyReply" -> { notifyReply(call.argument<String>("text").orEmpty()); result.success(null) }
             "setPaused" -> { Core.setPaused(call.argument<Boolean>("paused") == true); result.success(null) }
             "setDevLink" -> {
@@ -213,6 +234,7 @@ open class MainActivity : FlutterActivity() {
             "notificationPermission" to (Build.VERSION.SDK_INT < 33 || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED),
             "defaultTrust" to Core.config.defaultTrust.id,
             "pendingApprovals" to Core.approvals.list().size,
+            "wakeWord" to getSharedPreferences("pasiphae", MODE_PRIVATE).getBoolean("wake_word", false),
             "assistantRole" to (Build.VERSION.SDK_INT >= 29 && getSystemService(android.app.role.RoleManager::class.java).isRoleHeld(android.app.role.RoleManager.ROLE_ASSISTANT)),
             "device" to "${Build.MANUFACTURER} ${Build.MODEL}",
             "android" to Build.VERSION.RELEASE,
