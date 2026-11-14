@@ -150,14 +150,18 @@ class AssistantSession extends ChangeNotifier {
   }
 
   /// Pick up what was said in the power-button sheet (it saves the same chat).
-  void reload() {
+  Future<void> reload() async {
+    if (running) return;
+    await Account.instance.refreshPrefs();
     if (running) return;
     chat
       ..clear()
       ..addAll(Account.instance.loadChat());
+    notifyListeners();
   }
 
   void clear() {
+    Account.instance.forgetChat();
     chat.clear();
     Account.instance.saveChat(chat);
     notifyListeners();

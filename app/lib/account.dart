@@ -256,7 +256,10 @@ class Account {
       req.headers
         ..set(HttpHeaders.authorizationHeader, 'Bearer $token')
         ..contentType = ContentType.json;
-      req.add(utf8.encode(jsonEncode({'messages': cleanHistory(history), 'surface': surface})));
+      // The server keeps the conversation (shared with the power-button bar);
+      // send only what's new.
+      final last = history.lastWhere((t) => t.role == 'user', orElse: () => const ChatTurn('user', ''));
+      req.add(utf8.encode(jsonEncode({'message': last.text, 'surface': surface})));
       final res = await req.close();
       if (res.statusCode != 200) {
         final body = await utf8.decodeStream(res);
@@ -328,6 +331,24 @@ class Account {
       _ => null,
     };
   }
+
+  /// Clear chat: the server forgets the conversation too.
+  Future<void> forgetChat() async {
+    final token = await _token();
+    if (token == null) return;
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 6);
+    try {
+      final req = await client.postUrl(Uri.parse('$relay/assistant/forget'));
+      req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
+      await (await req.close()).drain<void>();
+    } catch (_) {
+    } finally {
+      client.close();
+    }
+  }
+
+  /// The app and the power-button bar are separate engines: re-read what the other saved.
+  Future<void> refreshPrefs() async => _prefs?.reload();
 
   /// Stop a run on the server (it otherwise finishes even if the app closes).
   Future<void> stopRun(String id) async {

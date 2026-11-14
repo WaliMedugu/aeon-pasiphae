@@ -16,7 +16,10 @@ ${INSTRUCTIONS}
 When they tell you something lasting about themselves (names, preferences, how they write), save it in under 12 words with phone_memory {"action":"add","app":"me","note":…}. Don't save one-off requests.
 Your reply: as few words as possible. Usually one short sentence; never more than two unless they ask for detail.
 Say only what they asked. No preamble, no restating the question, no extra facts (battery, time, other apps), no offers like "I can also…".
-Name apps the way people do ("TikTok"), never package names. Quiet and precise: a capable friend who doesn't chatter.`;
+Name apps the way people do ("TikTok"), never package names. Quiet and precise: a capable friend who doesn't chatter.
+Think before multi-step or unfamiliar tasks, or when something went wrong: ask the advisor once for a plan, then act. Skip it for simple things you know how to do.
+After you send or post anything, check the returned screen shows it landed exactly (right chat, exact words). If not, fix it before replying.
+Earlier replies end with "(Did: …)": that's what you really did. Trust it.`;
 
 /** Anthropic tool definitions built from the MCP tools: one source of truth. */
 const API_TOOLS: Anthropic.Beta.BetaTool[] = TOOLS.map((t) => ({
@@ -29,6 +32,14 @@ const API_TOOLS: Anthropic.Beta.BetaTool[] = TOOLS.map((t) => ({
 interface ChatTurn {
   role: "user" | "assistant";
   text: string;
+}
+
+/** "Clear chat": forget the conversation (not their notes). */
+export async function handleForget(request: Request, env: Env): Promise<Response> {
+  const user = await userFromToken(env, bearer(request));
+  if (!user) return json({ error: "Sign in again." }, 401);
+  await hub(env, user.id).chatClear();
+  return json({ ok: true });
 }
 
 /** The Stop button: ends a run at its next step. */
@@ -50,13 +61,24 @@ export async function handleAssistant(request: Request, env: Env, ctx: Execution
   const user = await userFromToken(env, bearer(request));
   if (!user) return json({ error: "Sign in again." }, 401);
 
-  let body: { messages?: ChatTurn[]; surface?: string };
+  let body: { message?: string; messages?: ChatTurn[]; surface?: string };
   try {
     body = await request.json();
   } catch {
     return json({ error: "Send JSON." }, 400);
   }
-  const history = (body.messages ?? []).filter((m) => (m.role === "user" || m.role === "assistant") && typeof m.text === "string").slice(-MAX_HISTORY);
+  // New: the app sends just your message; the conversation lives on the server
+  // (one memory for the app and the power-button bar). Old apps send it all.
+  const store = hub(env, user.id);
+  let newMessage: string | null = null;
+  let history: ChatTurn[];
+  if (typeof body.message === "string" && body.message.trim()) {
+    newMessage = body.message.trim().slice(0, 4000);
+    history = [...(await store.chatHistory()), { role: "user" as const, text: newMessage }].slice(-MAX_HISTORY);
+    while (history.length > 1 && history[0].role !== "user") history.shift();
+  } else {
+    history = (body.messages ?? []).filter((m) => (m.role === "user" || m.role === "assistant") && typeof m.text === "string").slice(-MAX_HISTORY);
+  }
   if (history.length === 0 || history[history.length - 1].role !== "user") return json({ error: "The last message must be from you." }, 400);
 
   const quota = await hub(env, user.id).takeAssistantQuota(Number(env.ASSISTANT_DAILY_LIMIT ?? "40"));
@@ -85,7 +107,8 @@ export async function handleAssistant(request: Request, env: Env, ctx: Execution
   // (closed, killed, offline) the run carries on and the answer arrives as a
   // notification on the phone.
   const runId = crypto.randomUUID();
-  const h = hub(env, user.id);
+  const h = store;
+  const did: string[] = [];
 
   // The loop runs while the response streams; the Worker keeps it alive until the stream closes.
   // (Nothing may be written before the Response is returned: the stream would block.)
@@ -94,11 +117,18 @@ export async function handleAssistant(request: Request, env: Env, ctx: Execution
       await send("run", { id: runId });
       const reply = await runAgent(env, user.id, history, body.surface === "sheet", async (status) => {
         if (await h.isStopped(runId)) throw new Stopped();
+        if (did[did.length - 1] !== status) did.push(status);
         await send("step", { text: status });
       });
+      // Remember what was said and what was done, so "well done" lands on someone who knows.
+      if (newMessage) await h.chatAppend([{ role: "user", text: newMessage }, { role: "assistant", text: reply + (did.length ? `\n(Did: ${did.join("; ")})` : "") }]);
       if (gone) await h.deliverReply(reply);
       await send("reply", { text: reply });
     } catch (e) {
+      if (newMessage) {
+        const what = e instanceof Stopped ? "Stopped by them" : "Failed";
+        await h.chatAppend([{ role: "user", text: newMessage }, { role: "assistant", text: `(${what}${did.length ? ` after: ${did.join("; ")}` : ""})` }]).catch(() => {});
+      }
       if (!(e instanceof Stopped)) {
         console.error("assistant failed:", e instanceof Anthropic.APIError ? `${e.status} ${e.message}` : String(e));
         await send("error", { message: friendlyError(e) });
@@ -138,7 +168,12 @@ async function runAgent(env: Env, userId: string, history: ChatTurn[], sheet: bo
   // Sonnet 5.5 skips up-front thinking ("between_tools") and only jots notes between actions.
   const speed = model === "claude-sonnet-5-5" ? { thinking: { type: "between_tools" } } : {};
   // Opus routes classifier refusals to a fallback model server-side (not offered on other tiers).
-  const fallback = model.startsWith("claude-opus") ? { betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" } : {};
+  const opus = model.startsWith("claude-opus");
+  // Sonnet does the work; Opus 5.5 advises on plans (at most twice a request).
+  let advise = !opus && model.startsWith("claude-sonnet-5-5");
+  const advisor = { type: "advisor_20260301", name: "advisor", model: "claude-opus-5-5", max_uses: 2, max_tokens: 1200, caching: { type: "ephemeral" } };
+  const betas = () => [...(opus ? ["server-side-fallback-2026-07-01"] : []), ...(advise ? ["advisor-tool-2026-03-01"] : [])];
+  const fallback = opus ? { fallbacks: "default" } : {};
   const effort = (env.ASSISTANT_EFFORT || "low") as "low" | "medium" | "high";
 
   // Where the time goes, per run (wrangler tail shows it).
@@ -151,17 +186,35 @@ async function runAgent(env: Env, userId: string, history: ChatTurn[], sheet: bo
       model,
       max_tokens: 4000,
       system,
-      tools: API_TOOLS,
+      tools: advise ? [...API_TOOLS, advisor] : API_TOOLS,
       messages,
       // Tools + system + history are re-sent every turn: cache the prefix (reads cost ~10%).
       cache_control: { type: "ephemeral" },
       output_config: { effort },
       ...speed,
       ...fallback,
+      ...(betas().length ? { betas: betas() } : {}),
     } as unknown as Anthropic.Beta.MessageCreateParamsStreaming;
     const tm = Date.now();
-    const message = await client.beta.messages.stream(params).finalMessage();
+    let message: Anthropic.Beta.BetaMessage;
+    try {
+      message = await client.beta.messages.stream(params).finalMessage();
+    } catch (e) {
+      // If the advisor is ever refused, carry on without it rather than fail.
+      if (advise && e instanceof Anthropic.APIError && e.status === 400 && /advisor/i.test(e.message)) {
+        console.error("advisor off:", e.message);
+        advise = false;
+        turn--;
+        continue;
+      }
+      throw e;
+    }
     timing.model.push(Date.now() - tm);
+    // A server tool (the advisor) can pause a long turn: just continue it.
+    if (message.stop_reason === "pause_turn") {
+      messages.push({ role: "assistant", content: message.content });
+      continue;
+    }
 
     if (message.stop_reason === "refusal") return "I can't help with that one.";
     const toolUses = message.content.filter((b): b is Anthropic.Beta.BetaToolUseBlock => b.type === "tool_use");

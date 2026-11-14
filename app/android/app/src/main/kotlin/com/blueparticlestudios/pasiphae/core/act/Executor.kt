@@ -131,6 +131,8 @@ class Executor(private val svc: PasiphaeService) {
         }
         overlay.show()
         TouchWatcher.start(svc)
+        // Pasiphae types without the keyboard: keep it out of the way (more screen to see).
+        keyboard(hidden = true)
         busy = true
 
         val t0 = now()
@@ -151,6 +153,7 @@ class Executor(private val svc: PasiphaeService) {
             }
         } finally {
             busy = false
+            keyboard(hidden = false)
             TouchWatcher.stop()
             overlay.hideSoon()
         }
@@ -317,6 +320,16 @@ class Executor(private val svc: PasiphaeService) {
         return gate.allowSend(pkg, appLabel(pkg), what, typed, step.bool("allow_duplicate") == true, said)
     }
 
+    /** Hide the soft keyboard while acting; give it back after. */
+    fun keyboard(hidden: Boolean) {
+        try {
+            svc.softKeyboardController.showMode =
+                if (hidden) android.accessibilityservice.AccessibilityService.SHOW_MODE_HIDDEN
+                else android.accessibilityservice.AccessibilityService.SHOW_MODE_AUTO
+        } catch (_: Exception) {
+        }
+    }
+
     private fun describe(node: AccessibilityNodeInfo): Pair<String?, String?> {
         val label = listOfNotNull(node.text?.toString(), node.contentDescription?.toString())
             .firstOrNull { it.isNotBlank() }
@@ -410,12 +423,14 @@ class Executor(private val svc: PasiphaeService) {
 
     /**
      *  "type": "hello"                                  → into the focused field
-     *  "type": {"text": "hi", "into": "Message", "submit": true, "replace": false}
+     *  "type": {"text": "hi", "into": "Message", "submit": true, "append": false}
      */
     private suspend fun type(arg: JsonElement, step: JsonObject): Effect {
         val o = arg as? JsonObject
         val text = o?.str("text") ?: arg.asText() ?: throw StepError("BAD_ARGS", "type needs text")
-        val replace = o?.bool("replace") == true
+        // Typing replaces what's in the box (and any placeholder posing as text);
+        // "append": true adds to it instead.
+        val replace = !(o?.bool("append") == true || o?.bool("replace") == false)
         val into = o?.get("into")
         var node = into?.let { targets.resolveNode(it).node } ?: awaitFocusedField()
             ?: throw StepError("NO_FIELD", "No text field is focused. Add \"into\" to say which field.")

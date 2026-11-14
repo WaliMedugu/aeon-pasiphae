@@ -21,7 +21,7 @@ export const TOOLS = [
     title: "Use the phone",
     description: `Run steps in order; returns per-step results and the screen after. Ops (one per step):
 open_app "WhatsApp" | {app,fresh}; open_url "https://…"/deep link; tap T | {text,touch:true} (finger tap for rows drawn as text) | {text,scroll:true} (scroll to it first); long_press T;
-type "hi" | {text,into:T,replace,submit}; key back|home|recents|notifications|enter; scroll "down" | {dir,until,max,in:T}; read {in:T,max} (collect a whole list);
+type "hi" | {text,into:T,append,submit} (replaces what's in the box unless append); key back|home|recents|notifications|enter; scroll "down" | {dir,until,max,in:T}; read {in:T,max} (collect a whole list);
 swipe {from:[x,y],to:[x,y]}; wait_for "text" | {text,gone,timeout_ms}; sleep ms.
 Per step: "expect":{has_text,not_text,in_app} stops the batch safely if unmet; "on_fail":"continue". T = ${T}.
 observe:"full" returns the whole screen instead of an update. RUNNING → phone_result.`,

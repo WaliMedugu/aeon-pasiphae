@@ -176,6 +176,24 @@ export class PhoneHub extends DurableObject<Env> {
     return true;
   }
 
+  /**
+   * The assistant's conversation, kept here so the app and the power-button bar
+   * share one memory, including what Pasiphae actually did.
+   */
+  async chatHistory(): Promise<{ role: "user" | "assistant"; text: string }[]> {
+    return (await this.ctx.storage.get<{ role: "user" | "assistant"; text: string }[]>("chat")) ?? [];
+  }
+
+  async chatAppend(turns: { role: "user" | "assistant"; text: string }[]): Promise<void> {
+    const chat = await this.chatHistory();
+    chat.push(...turns);
+    await this.ctx.storage.put("chat", chat.slice(-16));
+  }
+
+  async chatClear(): Promise<void> {
+    await this.ctx.storage.delete("chat");
+  }
+
   async takeAssistantQuota(limit: number): Promise<{ ok: boolean; used: number; limit: number }> {
     const day = new Date().toISOString().slice(0, 10);
     const key = `quota:${day}`;

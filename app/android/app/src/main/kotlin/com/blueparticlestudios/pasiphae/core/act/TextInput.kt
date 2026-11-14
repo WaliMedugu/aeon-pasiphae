@@ -78,6 +78,8 @@ class TextInput(private val svc: PasiphaeService) {
      */
     private suspend fun tapKeyboardActionKey(field: AccessibilityNodeInfo?): Boolean {
         fun imeWindow() = svc.windows.firstOrNull { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+        // Its keys live on the keyboard: let it show for this one press.
+        svc.executor.keyboard(hidden = false)
         var win = imeWindow()
         if (win == null && field != null) {
             // Instant typing doesn't raise the keyboard; tap the field like a person would.
@@ -122,8 +124,13 @@ class TextInput(private val svc: PasiphaeService) {
 
     private val gestures = Gestures(svc)
 
-    fun current(node: AccessibilityNodeInfo): String =
-        if (node.isShowingHintText) "" else node.text?.toString().orEmpty()
+    /** What's really typed in the field: placeholders ("Message") don't count, even in apps that report them as text. */
+    fun current(node: AccessibilityNodeInfo): String {
+        if (node.isShowingHintText) return ""
+        val text = node.text?.toString().orEmpty()
+        val hint = node.hintText?.toString()
+        return if (hint != null && text.trim() == hint.trim()) "" else text
+    }
 
     private companion object {
         val ACTION_KEY_LABELS = setOf("search", "go", "done", "send", "enter", "next", "return", "↵", "⏎", "submit")
