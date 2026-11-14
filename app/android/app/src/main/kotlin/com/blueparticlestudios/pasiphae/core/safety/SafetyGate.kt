@@ -58,7 +58,7 @@ class SafetyGate(private val config: Config, private val approvals: Approvals) {
      * Call before an irreversible action. Suspends for pacing or for your approval.
      * @return how it was allowed ("trusted" / "approved on phone"), for the audit log.
      */
-    suspend fun allowSend(pkg: String, appLabel: String, what: String, text: String?, allowDuplicate: Boolean): String {
+    suspend fun allowSend(pkg: String, appLabel: String, what: String, text: String?, allowDuplicate: Boolean, said: String? = null): String {
         requireActive()
         requireCanAct(pkg)
         val now = System.currentTimeMillis()
@@ -84,7 +84,8 @@ class SafetyGate(private val config: Config, private val approvals: Approvals) {
 
         val how = when (level(pkg)) {
             Trust.TRUSTED -> "trusted"
-            else -> {
+            // You dictated these exact words to your own assistant: that's your OK.
+            else -> if (saidIt(said, text)) "you asked for it" else {
                 val preview = text?.let { "\n\n“${it.take(400)}”" } ?: ""
                 val ok = approvals.awaitAction("Let Claude $what in $appLabel?", "Claude wants to $what.$preview", APPROVAL_TIMEOUT_MS)
                 if (!ok) throw StepError("NEEDS_APPROVAL", "The user didn't approve \"$what\" in $appLabel on the phone (denied or no answer). Don't retry unless they ask.")
@@ -99,6 +100,13 @@ class SafetyGate(private val config: Config, private val approvals: Approvals) {
             if (wait > 0) delay(wait)
         }
         return how
+    }
+
+    /** The text being sent appears in what you yourself asked for. */
+    private fun saidIt(said: String?, text: String?): Boolean {
+        fun loose(s: String?) = (s ?: "").lowercase().replace(Regex("[^\\p{L}\\p{N}\\s]"), " ").replace(Regex("\\s+"), " ").trim()
+        val t = loose(text)
+        return t.isNotEmpty() && " ${loose(said)} ".contains(" $t ")
     }
 
     fun recordSend(pkg: String, text: String?) {

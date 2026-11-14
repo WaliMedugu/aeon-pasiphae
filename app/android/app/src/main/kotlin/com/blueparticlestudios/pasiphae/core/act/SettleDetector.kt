@@ -74,7 +74,8 @@ class SettleDetector {
 
     companion object {
         const val DEFAULT_QUIET_MS = 120L
-        const val DEFAULT_CAP_MS = 2500L
+        // Busy screens (videos, feeds) never go quiet: don't wait long for them.
+        const val DEFAULT_CAP_MS = 1500L
         private const val POLL_MS = 10L
     }
 }

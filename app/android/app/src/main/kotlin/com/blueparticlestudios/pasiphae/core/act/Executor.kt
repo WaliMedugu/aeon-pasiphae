@@ -49,6 +49,7 @@ class Executor(private val svc: PasiphaeService) {
 
     /** True while a batch runs: the app's moon speeds up so you see Claude acting. */
     @Volatile var busy = false
+    private var said: String? = null
         private set
 
     /** Text typed in the current batch, per app: what a following "send" tap would send. */
@@ -121,6 +122,8 @@ class Executor(private val svc: PasiphaeService) {
         val observe = args.str("observe") ?: "final"
         val seen = svc.reader.last // what Claude saw before this batch: updates are relative to it
         this.source = source
+        // Your own words, from your own assistant (the relay strips this from anything else).
+        said = args.str("_said")
         typedInBatch.clear()
         // A locked phone can't be used; say so instead of failing step by step.
         if (svc.getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked) {
@@ -311,7 +314,7 @@ class Executor(private val svc: PasiphaeService) {
             typed != null -> "send “${typed.take(60)}”"
             else -> "tap a send button"
         }
-        return gate.allowSend(pkg, appLabel(pkg), what, typed, step.bool("allow_duplicate") == true)
+        return gate.allowSend(pkg, appLabel(pkg), what, typed, step.bool("allow_duplicate") == true, said)
     }
 
     private fun describe(node: AccessibilityNodeInfo): Pair<String?, String?> {

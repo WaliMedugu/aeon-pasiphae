@@ -140,6 +140,11 @@ async function runAgent(env: Env, userId: string, history: ChatTurn[], sheet: bo
   const fallback = model.startsWith("claude-opus") ? { betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" } : {};
   const effort = (env.ASSISTANT_EFFORT || "low") as "low" | "medium" | "high";
 
+  // Where the time goes, per run (wrangler tail shows it).
+  const said = history[history.length - 1]?.text ?? "";
+  const timing = { start: Date.now(), model: [] as number[], tools: [] as string[] };
+  const log = () => console.log(JSON.stringify({ run: "assistant", ms: Date.now() - timing.start, model: timing.model, tools: timing.tools }));
+
   for (let turn = 0; turn < MAX_TURNS; turn++) {
     const params = {
       model,
@@ -153,7 +158,9 @@ async function runAgent(env: Env, userId: string, history: ChatTurn[], sheet: bo
       ...speed,
       ...fallback,
     } as unknown as Anthropic.Beta.MessageCreateParamsStreaming;
+    const tm = Date.now();
     const message = await client.beta.messages.stream(params).finalMessage();
+    timing.model.push(Date.now() - tm);
 
     if (message.stop_reason === "refusal") return "I can't help with that one.";
     const toolUses = message.content.filter((b): b is Anthropic.Beta.BetaToolUseBlock => b.type === "tool_use");
@@ -161,6 +168,7 @@ async function runAgent(env: Env, userId: string, history: ChatTurn[], sheet: bo
 
     messages.push({ role: "assistant", content: message.content });
     if (toolUses.length === 0) {
+      log();
       return message.content
         .filter((b): b is Anthropic.Beta.BetaTextBlock => b.type === "text")
         .map((b) => b.text)
@@ -178,7 +186,10 @@ async function runAgent(env: Env, userId: string, history: ChatTurn[], sheet: bo
         continue;
       }
       await onStep(describeStep(use.name, input));
-      const result = await callTool(env, userId, use.name, input);
+      const t1 = Date.now();
+      // Your latest words ride along: a message you dictated needs no second OK.
+      const result = await callTool(env, userId, use.name, use.name === "phone_act" ? { ...input, _said: said } : input);
+      timing.tools.push(`${use.name}:${Date.now() - t1}${result.isError ? "!" : ""}`);
       // The API only allows text in a failed tool result: drop any screenshot from errors.
       const failed = result.isError ?? false;
       const content = failed
