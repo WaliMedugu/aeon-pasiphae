@@ -1,6 +1,6 @@
 import type { OAuthProviderOptions } from "@cloudflare/workers-oauth-provider";
 import { bearer, indexEmail, userFromToken, userIdForEmail } from "./accounts";
-import { handleAssistant } from "./assistant";
+import { handleAssistant, handleStop } from "./assistant";
 import { handleSpeak, handleVoice } from "./voice";
 import { randomHex, safeEqual } from "./crypto";
 import { hub, isAllowedRedirect, isHosted, OWNER, type Env } from "./env";
@@ -42,13 +42,14 @@ export const helperOAuthOptions = makeOAuthOptions("https://pasiphae.invalid");
  * with its Keystore key; the app with its Supabase session), so they're served
  * before the OAuth layer.
  */
-export async function handlePhoneRoutes(request: Request, env: Env): Promise<Response | null> {
+export async function handlePhoneRoutes(request: Request, env: Env, ctx: ExecutionContext): Promise<Response | null> {
   const url = new URL(request.url);
   const path = url.pathname;
   if (path === "/phone") return hub(env, url.searchParams.get("uid") || OWNER).fetch(request);
   if (path === "/device/pair" && request.method === "POST") return pair(request, env);
   if (path === "/config" && request.method === "GET") return config(url, env);
-  if (path === "/assistant" && request.method === "POST") return handleAssistant(request, env);
+  if (path === "/assistant" && request.method === "POST") return handleAssistant(request, env, ctx);
+  if (path === "/assistant/stop" && request.method === "POST") return handleStop(request, env);
   if (path === "/voice") return handleVoice(request, env);
   if (path === "/speak" && request.method === "POST") return handleSpeak(request, env);
   return null;

@@ -153,6 +153,29 @@ export class PhoneHub extends DurableObject<Env> {
   // ── built-in assistant quota (free beta) ────────────────────────────────
 
   /** Counts one assistant request; false once today's limit is used up. */
+  /** Assistant runs that were asked to stop (in memory: runs live seconds to minutes). */
+  private stopped = new Set<string>();
+
+  stopRun(id: string): void {
+    this.stopped.add(id);
+  }
+
+  isStopped(id: string): boolean {
+    return this.stopped.has(id);
+  }
+
+  endRun(id: string): void {
+    this.stopped.delete(id);
+  }
+
+  /** The app went away mid-run: hand the answer to the phone as a notification. */
+  deliverReply(text: string): boolean {
+    const ws = this.phone();
+    if (!ws) return false;
+    ws.send(JSON.stringify({ type: "assistant_reply", text }));
+    return true;
+  }
+
   async takeAssistantQuota(limit: number): Promise<{ ok: boolean; used: number; limit: number }> {
     const day = new Date().toISOString().slice(0, 10);
     const key = `quota:${day}`;

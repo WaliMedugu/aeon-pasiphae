@@ -35,11 +35,10 @@ import kotlinx.serialization.json.longOrNull
  * works without this screen; Flutter only shows and changes settings.
  */
 open class MainActivity : FlutterActivity() {
-    private companion object {
-        const val REPLY_ID = 31
-    }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private var core: MethodChannel? = null
+    private var focus: android.media.AudioFocusRequest? = null
 
     /** From a pasiphae://pair link. Never auto-applied: the user confirms it in the app. */
     private var pendingPair: Pairing.Link? = null
@@ -62,7 +61,8 @@ open class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "pasiphae/core").setMethodCallHandler { call, result ->
+        core = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "pasiphae/core")
+        core!!.setMethodCallHandler { call, result ->
             try {
                 handle(call, result)
             } catch (e: Exception) {
@@ -120,6 +120,10 @@ open class MainActivity : FlutterActivity() {
                 try { startActivity(i) } catch (e: Exception) { startActivity(Intent(Settings.ACTION_SETTINGS)) }
                 result.success(null)
             }
+            // Calls, music and silent mode: so the mic and the voice behave.
+            "audioState" -> result.success(audioState())
+            "audioFocus" -> result.success(requestFocus(call.argument<String>("kind") ?: "listen"))
+            "audioRelease" -> { releaseFocus(); result.success(null) }
             "notifyReply" -> { notifyReply(call.argument<String>("text").orEmpty()); result.success(null) }
             "setPaused" -> { Core.setPaused(call.argument<Boolean>("paused") == true); result.success(null) }
             "setDevLink" -> {
@@ -217,30 +221,57 @@ open class MainActivity : FlutterActivity() {
     }
 
     /** The assistant finished while you were in another app: tell you, tap to read it. */
-    private fun notifyReply(text: String) {
-        val nm = getSystemService(NotificationManager::class.java)
-        nm.createNotificationChannel(
-            android.app.NotificationChannel("assistant", "Assistant replies", NotificationManager.IMPORTANCE_HIGH).apply {
-                description = "When the Pasiphae Assistant finishes something you asked."
-            },
-        )
-        val open = android.app.PendingIntent.getActivity(
-            this, 3, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
-            android.app.PendingIntent.FLAG_IMMUTABLE,
-        )
-        val n = android.app.Notification.Builder(this, "assistant")
-            .setSmallIcon(R.drawable.ic_stat_pasiphae)
-            .setContentTitle("Pasiphae")
-            .setContentText(text)
-            .setStyle(android.app.Notification.BigTextStyle().bigText(text))
-            .setContentIntent(open)
-            .setAutoCancel(true)
-            .build()
-        try {
-            nm.notify(REPLY_ID, n)
-        } catch (e: SecurityException) {
-            // No notification permission: the reply is still in the app.
+    private fun notifyReply(text: String) = com.blueparticlestudios.pasiphae.core.notify.ReplyNotifier.show(this, text)
+
+    private fun audioState(): Map<String, Any> {
+        val am = getSystemService(android.media.AudioManager::class.java)
+        val outputs = am.getDevices(android.media.AudioManager.GET_DEVICES_OUTPUTS)
+        val headphones = outputs.any {
+            it.type in setOf(
+                android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES, android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET,
+                android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, android.media.AudioDeviceInfo.TYPE_BLE_HEADSET,
+                android.media.AudioDeviceInfo.TYPE_USB_HEADSET,
+            )
         }
+        return mapOf(
+            // A phone call or a WhatsApp/Meet call: don't open the mic or talk over it.
+            "inCall" to (am.mode == android.media.AudioManager.MODE_IN_CALL || am.mode == android.media.AudioManager.MODE_IN_COMMUNICATION || am.mode == android.media.AudioManager.MODE_RINGTONE),
+            "silent" to (am.ringerMode != android.media.AudioManager.RINGER_MODE_NORMAL),
+            "headphones" to headphones,
+            "musicActive" to am.isMusicActive,
+        )
+    }
+
+    /**
+     * listen: music/video pause while you talk (resume after). speak: they dip
+     * under Pasiphae's voice. Losing focus (a call coming in) tells Flutter.
+     */
+    private fun requestFocus(kind: String): Boolean {
+        val am = getSystemService(android.media.AudioManager::class.java)
+        releaseFocus()
+        val req = android.media.AudioFocusRequest.Builder(
+            if (kind == "speak") android.media.AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK else android.media.AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE,
+        )
+            .setAudioAttributes(
+                android.media.AudioAttributes.Builder()
+                    .setUsage(android.media.AudioAttributes.USAGE_ASSISTANT)
+                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build(),
+            )
+            .setOnAudioFocusChangeListener { change ->
+                if (change == android.media.AudioManager.AUDIOFOCUS_LOSS || change == android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+                    runOnUiThread { core?.invokeMethod("audioFocusLost", null) }
+                }
+            }
+            .build()
+        focus = req
+        return am.requestAudioFocus(req) == android.media.AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+    }
+
+    private fun releaseFocus() {
+        val req = focus ?: return
+        focus = null
+        getSystemService(android.media.AudioManager::class.java).abandonAudioFocusRequest(req)
     }
 
     private fun notificationAccessGranted(): Boolean {

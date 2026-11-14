@@ -165,6 +165,8 @@ class RelayLink(private val context: Context, private val dispatcher: Dispatcher
                         Core.audit.add(org.json.JSONObject().put("src", "relay").put("op", "sign_in").put("app", client).put("ok", approved))
                     }
                 }
+                // The server finished an assistant run after the app went away.
+                "assistant_reply" -> msg.str("text")?.let { com.blueparticlestudios.pasiphae.core.notify.ReplyNotifier.show(context, it) }
                 "grants", "revoked" -> msg.str("req")?.let { requests.remove(it)?.complete(msg) }
             }
         }

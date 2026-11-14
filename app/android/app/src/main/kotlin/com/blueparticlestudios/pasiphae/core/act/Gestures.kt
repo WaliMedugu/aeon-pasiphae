@@ -20,6 +20,7 @@ class Gestures(private val svc: PasiphaeService) {
         val gesture = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(path, 0, ms.coerceIn(1, 10_000)))
             .build()
+        TouchWatcher.injecting(ms)
         val accepted = svc.dispatchGesture(gesture, object : AccessibilityService.GestureResultCallback() {
             override fun onCompleted(d: GestureDescription) { if (cont.isActive) cont.resume(true) }
             override fun onCancelled(d: GestureDescription) { if (cont.isActive) cont.resume(false) }

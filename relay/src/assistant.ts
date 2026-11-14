@@ -31,7 +31,20 @@ interface ChatTurn {
   text: string;
 }
 
-export async function handleAssistant(request: Request, env: Env): Promise<Response> {
+/** The Stop button: ends a run at its next step. */
+export async function handleStop(request: Request, env: Env): Promise<Response> {
+  const user = await userFromToken(env, bearer(request));
+  if (!user) return json({ error: "Sign in again." }, 401);
+  let id = "";
+  try {
+    id = String(((await request.json()) as { run?: unknown }).run ?? "");
+  } catch {}
+  if (!id) return json({ error: "Which run?" }, 400);
+  await hub(env, user.id).stopRun(id);
+  return json({ ok: true });
+}
+
+export async function handleAssistant(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
   if (!env.ANTHROPIC_API_KEY) return json({ error: "The built-in assistant isn't enabled on this server." }, 503);
   if (!isHosted(env)) return json({ error: "The built-in assistant needs accounts (hosted mode)." }, 503);
   const user = await userFromToken(env, bearer(request));
@@ -68,13 +81,21 @@ export async function handleAssistant(request: Request, env: Env): Promise<Respo
   // Comment lines keep mobile networks and proxies from dropping a quiet stream.
   const ping = setInterval(() => void write(": ping\n\n"), 15_000);
 
+  // Only the Stop button stops a run (POST /assistant/stop). If the app goes away
+  // (closed, killed, offline) the run carries on and the answer arrives as a
+  // notification on the phone.
+  const runId = crypto.randomUUID();
+  const h = hub(env, user.id);
+  await send("run", { id: runId });
+
   // The loop runs while the response streams; the Worker keeps it alive until the stream closes.
-  (async () => {
+  const job = (async () => {
     try {
       const reply = await runAgent(env, user.id, history, body.surface === "sheet", async (status) => {
+        if (await h.isStopped(runId)) throw new Stopped();
         await send("step", { text: status });
-        if (gone) throw new Stopped();
       });
+      if (gone) await h.deliverReply(reply);
       await send("reply", { text: reply });
     } catch (e) {
       if (!(e instanceof Stopped)) {
@@ -83,10 +104,13 @@ export async function handleAssistant(request: Request, env: Env): Promise<Respo
       }
     } finally {
       clearInterval(ping);
+      await h.endRun(runId);
       await send("done", { used: quota.used, limit: quota.limit });
       if (!gone) await writer.close().catch(() => {});
     }
   })();
+  // Keep the Worker alive to finish the run even if the app disconnects.
+  ctx.waitUntil(job);
 
   return new Response(readable, {
     headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-store", "X-Accel-Buffering": "no" },

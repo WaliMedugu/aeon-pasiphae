@@ -84,6 +84,12 @@ class AssistActivity : MainActivity() {
         }
     }
 
+    /** Turned the phone: the bar re-fits the new width. */
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        window.setLayout(resources.displayMetrics.widthPixels - dp(20), window.attributes.height)
+    }
+
     override fun onDestroy() {
         AssistIsland.hide()
         AssistIsland.listener = null

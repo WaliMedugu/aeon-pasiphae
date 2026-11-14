@@ -122,7 +122,12 @@ class Executor(private val svc: PasiphaeService) {
         val seen = svc.reader.last // what Claude saw before this batch: updates are relative to it
         this.source = source
         typedInBatch.clear()
+        // A locked phone can't be used; say so instead of failing step by step.
+        if (svc.getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked) {
+            throw StepError("PHONE_LOCKED", "The phone is locked. Ask them to unlock it, then try again.")
+        }
         overlay.show()
+        TouchWatcher.start(svc)
         busy = true
 
         val t0 = now()
@@ -133,6 +138,15 @@ class Executor(private val svc: PasiphaeService) {
             for ((i, raw) in steps.withIndex()) {
                 val step = raw as? JsonObject
                     ?: throw StepError("BAD_STEP", "Step ${i + 1} must be an object like {\"tap\": \"Send\"}")
+                // You touched the screen: you're in control now. Stop, don't fight.
+                if (TouchWatcher.touched) {
+                    results += buildJsonObject {
+                        put("step", i + 1); put("ok", false); put("error", "USER_TOOK_OVER")
+                        put("message", "They touched the screen, so Pasiphae stopped. Don't continue unless they ask again.")
+                    }
+                    stoppedAt = i + 1
+                    break
+                }
                 val r = runStep(i + 1, step)
                 results += r
                 if (r["ok"] == JsonPrimitive(true)) completed++
@@ -140,6 +154,7 @@ class Executor(private val svc: PasiphaeService) {
             }
         } finally {
             busy = false
+            TouchWatcher.stop()
             overlay.hideSoon()
         }
         val snap = if (observe == "none") null else svc.reader.snapshot()

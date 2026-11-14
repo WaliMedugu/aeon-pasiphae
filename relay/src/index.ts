@@ -10,7 +10,7 @@ const providers = new Map<string, OAuthProvider<Env>>();
 
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
-    const phone = await handlePhoneRoutes(request, env);
+    const phone = await handlePhoneRoutes(request, env, ctx);
     if (phone) return phone;
     const origin = new URL(request.url).origin;
     let provider = providers.get(origin);

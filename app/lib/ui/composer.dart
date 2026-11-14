@@ -62,6 +62,9 @@ class ComposerState extends State<Composer> {
   bool _listening = false;
   double _level = 0;
   bool _sentThisTake = false;
+
+  /// You stopped the take yourself: keep the words to edit, don't send.
+  bool _keep = false;
   Timer? _silenceTimer;
 
   @override
@@ -94,10 +97,15 @@ class ComposerState extends State<Composer> {
   /// Start listening, or finish (and send) if already listening.
   Future<void> listen() async {
     if (_listening) {
-      await Voice.instance.stop(); // ends the take; _finish sends it
+      await stopKeep();
       return;
     }
     if (widget.running) return;
+    final why = await Voice.instance.blocked();
+    if (why != null) {
+      if (mounted) ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(why)));
+      return;
+    }
     if (!await Voice.instance.init()) {
       if (mounted) {
         ScaffoldMessenger.maybeOf(context)?.showSnackBar(const SnackBar(content: Text('Voice input needs the microphone and Google speech on this phone.')));
@@ -111,6 +119,7 @@ class ComposerState extends State<Composer> {
     var kept = '';
     var segment = '';
     _sentThisTake = false;
+    _keep = false;
     setState(() => _listening = true);
     widget.onListening?.call(true);
 
@@ -136,12 +145,13 @@ class ComposerState extends State<Composer> {
         segment = w;
         final text = [before, kept, segment].where((x) => x.isNotEmpty).join(' ');
         widget.controller.value = TextEditingValue(text: text, selection: TextSelection.collapsed(offset: text.length));
-        if (done) _finish(send: true);
+        if (done) _finish(send: !_keep);
       },
       onLevel: (l) {
         if (mounted && _listening) setState(() => _level = l);
       },
-      onDone: () => _finish(send: true),
+      onDone: () => _finish(send: !_keep),
+      onInterrupted: () => stopKeep(),
     );
   }
 
@@ -151,6 +161,14 @@ class ComposerState extends State<Composer> {
     final b = next.toLowerCase();
     final n = a.length < 6 ? a.length : 6;
     return b.startsWith(a.substring(0, n)) || b.length >= a.length;
+  }
+
+  /// Stop listening and leave what was heard in the box, unsent.
+  Future<void> stopKeep() async {
+    if (!_listening) return;
+    _keep = true;
+    HapticFeedback.selectionClick();
+    await Voice.instance.stop();
   }
 
   void _finish({required bool send}) {
@@ -174,7 +192,7 @@ class ComposerState extends State<Composer> {
     final (IconData icon, String label, VoidCallback onTap, Color bg, Color fg) = widget.running
         ? (Ic.stop, 'Stop', widget.onStop, Orbit.amber.withValues(alpha: 0.18), Orbit.amber)
         : _listening
-            ? (Ic.waveform, 'Finish speaking', listen, Orbit.ink, Orbit.space)
+            ? (Ic.stop, 'Stop listening (keeps the words)', listen, Orbit.ink, Orbit.space)
             : hasText
                 ? (Ic.send, 'Send', _send, Orbit.ink, Orbit.space)
                 : (Ic.mic, 'Speak', listen, widget.bare ? const Color(0x24FFFFFF) : Orbit.glassHigh, Orbit.ink);
@@ -190,6 +208,10 @@ class ComposerState extends State<Composer> {
             enabled: !widget.running,
             textInputAction: TextInputAction.send,
             onSubmitted: (_) => _send(),
+            // Tapping in to edit stops the mic and keeps what you said.
+            onTap: () {
+              if (_listening) stopKeep();
+            },
             style: const TextStyle(color: Orbit.ink, fontSize: 16, height: 1.35),
             decoration: InputDecoration(
               hintText: widget.running ? (widget.runningHint ?? 'Working…') : (_listening ? 'Listening…' : 'Ask Pasiphae to do something'),

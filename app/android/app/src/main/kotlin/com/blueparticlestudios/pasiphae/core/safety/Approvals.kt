@@ -87,6 +87,8 @@ class Approvals(private val context: Context) {
         } ?: false
 
     fun resolve(id: String, approved: Boolean) {
+        // Tapping Approve/Deny isn't you taking the phone back from Pasiphae.
+        com.blueparticlestudios.pasiphae.core.act.TouchWatcher.grace(1500)
         val p = pending.remove(id) ?: return
         nm.cancel(id.hashCode())
         p.onResult(approved)

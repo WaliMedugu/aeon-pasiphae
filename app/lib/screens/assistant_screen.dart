@@ -54,6 +54,7 @@ class AssistantSession extends ChangeNotifier {
   /// Where requests come from ('app' or 'sheet': the sheet asks for shorter answers).
   String surface = 'app';
   bool _speakReply = false;
+  String? _runId;
 
   /// Called when a spoken answer finishes playing (the sheet listens again).
   VoidCallback? onSpokenDone;
@@ -78,6 +79,9 @@ class AssistantSession extends ChangeNotifier {
 
   void _onEvent(AssistantEvent e) {
     switch (e) {
+      case AssistantRun(:final id):
+        _runId = id;
+        return;
       case AssistantStep(:final text):
         step = text;
         steps++;
@@ -99,8 +103,24 @@ class AssistantSession extends ChangeNotifier {
   }
 
   Future<void> _say(String text) async {
+    // Never talk over a call; on silent, only speak into headphones.
+    try {
+      final a = await api.audioState();
+      if (a.inCall || (a.silent && !a.headphones)) {
+        onSpokenDone?.call();
+        return;
+      }
+    } catch (_) {}
     final audio = await Account.instance.speak(text);
     if (audio == null) return;
+    // Music dips under Pasiphae's voice instead of stopping.
+    await _player.setAudioContext(AudioContext(
+      android: const AudioContextAndroid(
+        contentType: AndroidContentType.speech,
+        usageType: AndroidUsageType.assistant,
+        audioFocus: AndroidAudioFocus.gainTransientMayDuck,
+      ),
+    ));
     try {
       await _player.play(BytesSource(audio, mimeType: 'audio/mpeg'));
       await _player.onPlayerComplete.first.timeout(const Duration(seconds: 60));
@@ -122,6 +142,8 @@ class AssistantSession extends ChangeNotifier {
 
   /// Closing the connection stops the run on the server too.
   void stop() {
+    final id = _runId;
+    if (id != null) Account.instance.stopRun(id);
     _run?.cancel();
     chat.add(const ChatTurn('error', 'Stopped.'));
     _ended();

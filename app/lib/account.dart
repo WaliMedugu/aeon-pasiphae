@@ -77,6 +77,12 @@ sealed class AssistantEvent {
   const AssistantEvent();
 }
 
+/// The server's id for this run (so Stop can name it).
+class AssistantRun extends AssistantEvent {
+  const AssistantRun(this.id);
+  final String id;
+}
+
 class AssistantStep extends AssistantEvent {
   const AssistantStep(this.text);
   final String text;
@@ -314,12 +320,31 @@ class Account {
       return null;
     }
     return switch (event) {
+      'run' => AssistantRun('${j['id'] ?? ''}'),
       'step' => AssistantStep('${j['text'] ?? ''}'),
       'reply' => AssistantReply('${j['text'] ?? ''}'),
       'error' => AssistantError('${j['message'] ?? 'Something went wrong.'}'),
       'done' => AssistantDone((j['used'] as num?)?.toInt() ?? 0, (j['limit'] as num?)?.toInt() ?? 0),
       _ => null,
     };
+  }
+
+  /// Stop a run on the server (it otherwise finishes even if the app closes).
+  Future<void> stopRun(String id) async {
+    final token = await _token();
+    if (token == null) return;
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 6);
+    try {
+      final req = await client.postUrl(Uri.parse('$relay/assistant/stop'));
+      req.headers
+        ..set(HttpHeaders.authorizationHeader, 'Bearer $token')
+        ..contentType = ContentType.json;
+      req.add(utf8.encode(jsonEncode({'run': id})));
+      await (await req.close()).drain<void>();
+    } catch (_) {
+    } finally {
+      client.close();
+    }
   }
 
   /// Pasiphae's voice (Deepgram Aura-2 "luna"): MP3 of [text], or null.

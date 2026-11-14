@@ -37,6 +37,16 @@ class CoreApi {
   Future<void> close() => _channel.invokeMethod('close');
   Future<void> openAssistantSettings() => _channel.invokeMethod('openAssistantSettings');
 
+  /// Calls, silent mode, headphones: so the mic and the voice behave.
+  Future<AudioState> audioState() async {
+    final m = await _channel.invokeMapMethod<String, Object?>('audioState') ?? const {};
+    return AudioState(inCall: m['inCall'] == true, silent: m['silent'] == true, headphones: m['headphones'] == true);
+  }
+
+  /// 'listen' pauses music and video while you talk; release lets them resume.
+  Future<bool> audioFocus(String kind) async => await _channel.invokeMethod<bool>('audioFocus', {'kind': kind}) ?? false;
+  Future<void> audioRelease() => _channel.invokeMethod('audioRelease');
+
   Future<void> notifyReply(String text) => _channel.invokeMethod('notifyReply', {'text': text});
   Future<void> setPaused(bool paused) => _channel.invokeMethod('setPaused', {'paused': paused});
   Future<void> setDevLink(bool enabled) => _channel.invokeMethod('setDevLink', {'enabled': enabled});
@@ -317,4 +327,15 @@ class PendingApproval {
   final String id;
   final String title;
   final String detail;
+}
+
+class AudioState {
+  const AudioState({required this.inCall, required this.silent, required this.headphones});
+
+  /// A phone call, a ringing phone, or a voice/video call in another app.
+  final bool inCall;
+
+  /// Ringer on silent or vibrate.
+  final bool silent;
+  final bool headphones;
 }

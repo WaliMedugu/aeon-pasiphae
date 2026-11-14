@@ -4,11 +4,13 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:flutter/services.dart';
 import 'package:record/record.dart';
 import 'package:speech_to_text/speech_recognition_result.dart';
 import 'package:speech_to_text/speech_to_text.dart';
 
 import 'account.dart';
+import 'core_api.dart';
 
 /// Talking to Pasiphae.
 ///
@@ -16,8 +18,29 @@ import 'account.dart';
 /// words appear as you say them, and it knows when you've finished a thought
 /// (not just when you paused). Otherwise it falls back to Android's recognizer.
 class Voice {
-  Voice._();
+  Voice._() {
+    // A call coming in (or another app taking the audio) ends the take at once.
+    const MethodChannel('pasiphae/core').setMethodCallHandler((call) async {
+      if (call.method == 'audioFocusLost') {
+        final i = _onInterrupted;
+        _onInterrupted = null;
+        i?.call();
+      }
+      return null;
+    });
+  }
   static final instance = Voice._();
+
+  final _core = const CoreApi();
+  void Function()? _onInterrupted;
+
+  /// Why the mic shouldn't open right now, or null.
+  Future<String?> blocked() async {
+    try {
+      if ((await _core.audioState()).inCall) return 'You’re on a call. Type instead, or try after.';
+    } catch (_) {}
+    return null;
+  }
 
   final _cloud = _CloudVoice();
   final _device = _DeviceVoice();
@@ -39,14 +62,26 @@ class Voice {
     required void Function(String words, bool done) onText,
     void Function(double level)? onLevel,
     void Function()? onDone,
+    void Function()? onInterrupted,
   }) async {
+    // Music and videos pause while you talk, and pick up again after.
+    _onInterrupted = onInterrupted;
+    try {
+      await _core.audioFocus('listen');
+    } catch (_) {}
+    final userDone = onDone;
+    onDone = () {
+      _onInterrupted = null;
+      _core.audioRelease().ignore();
+      userDone?.call();
+    };
     if (_useCloud) {
       _active = _cloud;
       final ok = await _cloud.listen(onText: onText, onLevel: onLevel, onDone: onDone);
       if (ok) return;
       // Server unreachable: don't lose the request, use the phone's recognizer.
       if (!await _device.init()) {
-        onDone?.call();
+        onDone();
         return;
       }
     }
