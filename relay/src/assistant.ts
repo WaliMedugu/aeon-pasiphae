@@ -155,7 +155,14 @@ async function runAgent(env: Env, userId: string, history: ChatTurn[], sheet: bo
       }
       await onStep(describeStep(use.name, input));
       const result = await callTool(env, userId, use.name, input);
-      results.push({ type: "tool_result", tool_use_id: use.id, content: toApiContent(result), is_error: result.isError ?? false });
+      // The API only allows text in a failed tool result: drop any screenshot from errors.
+      const failed = result.isError ?? false;
+      const content = failed
+        ? result.content.filter((c) => c.type === "text").map((c) => ({ type: "text" as const, text: (c as { text: string }).text })).concat(
+            result.content.some((c) => c.type !== "text") ? [{ type: "text" as const, text: "(screenshot omitted)" }] : [],
+          )
+        : toApiContent(result);
+      results.push({ type: "tool_result", tool_use_id: use.id, content: content.length ? content : [{ type: "text", text: "Failed." }], is_error: failed });
     }
     messages.push({ role: "user", content: results });
   }
