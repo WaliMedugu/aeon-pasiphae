@@ -172,6 +172,18 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 title: 'Pasiphae Assistant',
                 subtitle: _acct.config?.assistant == true ? 'Built in. Ask from the middle tab, or hold the power button.' : 'Not switched on for this server yet.',
               ),
+              const Divider(),
+              OrbitRow(
+                icon: Ic.bolt,
+                iconColor: s?.assistantRole == true ? Orbit.mint : null,
+                title: 'Hold the power button',
+                subtitle: s?.assistantRole == true
+                    ? 'Pasiphae is your phone’s assistant.'
+                    : 'Default apps › Digital assistant app › Pasiphae. On Samsung, also Side button › Press and hold › Digital assistant.',
+                trailing: s?.assistantRole == true
+                    ? const Icon(Ic.check, size: 18, color: Orbit.mint)
+                    : TextButton(onPressed: widget.api.openAssistantSettings, child: const Text('Set up')),
+              ),
               if (mcp != null) ...[
                 const Divider(),
                 OrbitRow(

@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 
 import '../account.dart';
 import '../core_api.dart';
+import '../ui/composer.dart';
 import '../ui/orb.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
@@ -100,6 +101,14 @@ class AssistantSession extends ChangeNotifier {
     _ended();
   }
 
+  /// Pick up what was said in the power-button sheet (it saves the same chat).
+  void reload() {
+    if (running) return;
+    chat
+      ..clear()
+      ..addAll(Account.instance.loadChat());
+  }
+
   void clear() {
     chat.clear();
     Account.instance.saveChat(chat);
@@ -123,6 +132,7 @@ class _AssistantScreenState extends State<AssistantScreen> {
   void initState() {
     super.initState();
     _s.api = widget.api;
+    _s.reload();
     _s.addListener(_changed);
     _toBottom(jump: true);
   }
@@ -191,7 +201,7 @@ class _AssistantScreenState extends State<AssistantScreen> {
         if (blocker == null)
           Padding(
             padding: EdgeInsets.fromLTRB(16, 4, 16, widget.bottomSpace + 8),
-            child: _Composer(
+            child: Composer(
               controller: _input,
               running: running,
               onSend: _send,
@@ -341,65 +351,6 @@ class _Working extends StatelessWidget {
             ),
           ),
           if (steps > 1) Text('$steps steps', style: const TextStyle(fontFamily: Orbit.mono, fontSize: 11, color: Orbit.inkFaint)),
-        ],
-      ),
-    );
-  }
-}
-
-class _Composer extends StatelessWidget {
-  const _Composer({required this.controller, required this.running, required this.onSend, required this.onStop});
-
-  final TextEditingController controller;
-  final bool running;
-  final VoidCallback onSend;
-  final VoidCallback onStop;
-
-  @override
-  Widget build(BuildContext context) {
-    return GlassCard(
-      radius: 28,
-      padding: const EdgeInsets.fromLTRB(18, 4, 6, 4),
-      child: Row(
-        children: [
-          Expanded(
-            child: TextField(
-              controller: controller,
-              minLines: 1,
-              maxLines: 5,
-              enabled: !running,
-              textInputAction: TextInputAction.send,
-              onSubmitted: (_) => onSend(),
-              style: const TextStyle(color: Orbit.ink, fontSize: 16),
-              decoration: const InputDecoration(
-                hintText: 'Ask Pasiphae to do something…',
-                filled: false,
-                border: InputBorder.none,
-                enabledBorder: InputBorder.none,
-                focusedBorder: InputBorder.none,
-                disabledBorder: InputBorder.none,
-              ),
-            ),
-          ),
-          const SizedBox(width: 6),
-          Semantics(
-            button: true,
-            label: running ? 'Stop' : 'Send',
-            child: GestureDetector(
-              onTap: running ? onStop : onSend,
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 220),
-                width: 46,
-                height: 46,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: running ? Orbit.amber.withValues(alpha: 0.18) : Orbit.violet,
-                  border: running ? Border.all(color: Orbit.amber.withValues(alpha: 0.6)) : null,
-                ),
-                child: Icon(running ? Ic.stop : Ic.send, color: running ? Orbit.amber : Orbit.space),
-              ),
-            ),
-          ),
         ],
       ),
     );

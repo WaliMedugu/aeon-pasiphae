@@ -32,6 +32,11 @@ class CoreApi {
   Future<String?> pairAccount(String url, String token) =>
       _channel.invokeMethod<String>('pairAccount', {'url': url, 'token': token});
   /// Heads-up notification with the assistant's answer (when the app is in the background).
+  /// Power-button sheet: step behind the app you were in (Pasiphae keeps working).
+  Future<void> moveToBack() => _channel.invokeMethod('moveToBack');
+  Future<void> close() => _channel.invokeMethod('close');
+  Future<void> openAssistantSettings() => _channel.invokeMethod('openAssistantSettings');
+
   Future<void> notifyReply(String text) => _channel.invokeMethod('notifyReply', {'text': text});
   Future<void> setPaused(bool paused) => _channel.invokeMethod('setPaused', {'paused': paused});
   Future<void> setDevLink(bool enabled) => _channel.invokeMethod('setDevLink', {'enabled': enabled});
@@ -98,6 +103,7 @@ class CoreStatus {
     required this.notificationPermission,
     required this.defaultTrust,
     required this.pendingApprovals,
+    this.assistantRole = false,
     required this.device,
     required this.android,
   });
@@ -123,6 +129,7 @@ class CoreStatus {
         notificationPermission: m['notificationPermission'] != false,
         defaultTrust: TrustLevel.of('${m['defaultTrust']}') ?? TrustLevel.ask,
         pendingApprovals: (m['pendingApprovals'] as num?)?.toInt() ?? 0,
+        assistantRole: m['assistantRole'] == true,
         device: '${m['device'] ?? ''}',
         android: '${m['android'] ?? ''}',
       );
@@ -146,6 +153,9 @@ class CoreStatus {
   final bool notificationPermission;
   final TrustLevel defaultTrust;
   final int pendingApprovals;
+
+  /// Pasiphae is the phone's digital assistant (long-press power opens it).
+  final bool assistantRole;
   final String device;
   final String android;
 

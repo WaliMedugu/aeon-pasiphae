@@ -34,7 +34,7 @@ import kotlinx.serialization.json.longOrNull
  * Everything safety-critical (approvals, pause, the gate) lives in the core and
  * works without this screen; Flutter only shows and changes settings.
  */
-class MainActivity : FlutterActivity() {
+open class MainActivity : FlutterActivity() {
     private companion object {
         const val REPLY_ID = 31
     }
@@ -111,6 +111,14 @@ class MainActivity : FlutterActivity() {
                 val url = call.argument<String>("url").orEmpty()
                 val token = call.argument<String>("token").orEmpty()
                 scope.launch { result.success(Pairing.pairWithAccount(url, token)) }
+            }
+            // The power-button sheet steps behind your app so Pasiphae can work on it.
+            "moveToBack" -> { moveTaskToBack(true); result.success(null) }
+            "close" -> { finish(); result.success(null) }
+            "openAssistantSettings" -> {
+                val i = Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)
+                try { startActivity(i) } catch (e: Exception) { startActivity(Intent(Settings.ACTION_SETTINGS)) }
+                result.success(null)
             }
             "notifyReply" -> { notifyReply(call.argument<String>("text").orEmpty()); result.success(null) }
             "setPaused" -> { Core.setPaused(call.argument<Boolean>("paused") == true); result.success(null) }
@@ -201,6 +209,7 @@ class MainActivity : FlutterActivity() {
             "notificationPermission" to (Build.VERSION.SDK_INT < 33 || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED),
             "defaultTrust" to Core.config.defaultTrust.id,
             "pendingApprovals" to Core.approvals.list().size,
+            "assistantRole" to (Build.VERSION.SDK_INT >= 29 && getSystemService(android.app.role.RoleManager::class.java).isRoleHeld(android.app.role.RoleManager.ROLE_ASSISTANT)),
             "device" to "${Build.MANUFACTURER} ${Build.MODEL}",
             "android" to Build.VERSION.RELEASE,
             "sdk" to Build.VERSION.SDK_INT,

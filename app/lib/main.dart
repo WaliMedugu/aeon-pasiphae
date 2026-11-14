@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'account.dart';
+import 'assist.dart';
 import 'core_api.dart';
 import 'screens/activity_screen.dart';
 import 'screens/apps_screen.dart';
@@ -31,6 +32,14 @@ Future<void> main() async {
     ),
   );
   runApp(const PasiphaeApp());
+}
+
+/// Long-press power (Pasiphae as the phone's assistant) starts here instead.
+@pragma('vm:entry-point')
+Future<void> assistMain() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await Account.instance.init();
+  runApp(const AssistApp());
 }
 
 class PasiphaeApp extends StatelessWidget {

@@ -494,7 +494,7 @@ class _GooglePainter extends CustomPainter {
   bool shouldRepaint(_GooglePainter oldDelegate) => false;
 }
 
-/// Pasiphae's mark until the logo asset lands: a crescent moon in the glow.
+/// Pasiphae's mark (made with Higgsfield, Nano Banana Pro): the crescent in its orbit.
 class LogoMark extends StatelessWidget {
   const LogoMark({super.key, this.size = 32});
 
@@ -506,25 +506,13 @@ class LogoMark extends StatelessWidget {
       width: size,
       height: size,
       decoration: BoxDecoration(
-        shape: BoxShape.circle,
-        gradient: Orbit.glow,
-        boxShadow: [BoxShadow(color: Orbit.violet.withValues(alpha: 0.45), blurRadius: size * 0.6, spreadRadius: -size * 0.15)],
+        borderRadius: BorderRadius.circular(size * 0.28),
+        boxShadow: [BoxShadow(color: Orbit.violet.withValues(alpha: 0.35), blurRadius: size * 0.5, spreadRadius: -size * 0.2)],
       ),
-      child: CustomPaint(painter: _CrescentPainter()),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(size * 0.28),
+        child: Image.asset('assets/brand/icon.png', fit: BoxFit.cover, filterQuality: FilterQuality.medium),
+      ),
     );
   }
-}
-
-class _CrescentPainter extends CustomPainter {
-  @override
-  void paint(Canvas canvas, Size size) {
-    final c = Offset(size.width / 2, size.height / 2);
-    final r = size.width * 0.27;
-    final moon = Path()..addOval(Rect.fromCircle(center: c, radius: r));
-    final bite = Path()..addOval(Rect.fromCircle(center: c + Offset(r * 0.55, -r * 0.35), radius: r * 0.92));
-    canvas.drawPath(Path.combine(PathOperation.difference, moon, bite), Paint()..color = Orbit.space);
-  }
-
-  @override
-  bool shouldRepaint(_CrescentPainter oldDelegate) => false;
 }
