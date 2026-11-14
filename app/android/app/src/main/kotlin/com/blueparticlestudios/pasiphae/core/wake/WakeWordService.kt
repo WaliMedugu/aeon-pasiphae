@@ -46,15 +46,31 @@ class WakeWordService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        // Crash-loop guard: three starts within a minute means something's wrong
+        // on this phone; switch "Hey Pasiphae" off rather than keep failing.
+        val prefs = getSharedPreferences("pasiphae_wake", MODE_PRIVATE)
+        val now = System.currentTimeMillis()
+        val starts = (prefs.getString("starts", "") ?: "").split(',').mapNotNull { it.toLongOrNull() }.filter { now - it < 60_000 } + now
+        prefs.edit().putString("starts", starts.joinToString(",")).commit()
         val n = notification()
         if (Build.VERSION.SDK_INT >= 30) startForeground(ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
         else startForeground(ID, n)
         running = true
         stopping = false
+        if (starts.size >= 3) {
+            Log.e(TAG, "wake word keeps failing; turning it off")
+            getSharedPreferences("pasiphae", MODE_PRIVATE).edit().putBoolean("wake_word", false).commit()
+            stopSelf()
+            return
+        }
         worker = Thread(::loop, "hey-pasiphae").apply { priority = Thread.NORM_PRIORITY - 1; start() }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_UI_OPEN -> uiOpen = true
+            ACTION_UI_CLOSED -> uiOpen = false
+        }
         if (intent?.action == ACTION_OFF) {
             getSharedPreferences("pasiphae", MODE_PRIVATE).edit().putBoolean("wake_word", false).apply()
             stopSelf()
@@ -79,7 +95,7 @@ class WakeWordService : Service() {
                     modelConfig = OnlineModelConfig(
                         transducer = OnlineTransducerModelConfig(
                             encoder = "kws/encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx",
-                            decoder = "kws/decoder-epoch-12-avg-2-chunk-16-left-64.onnx",
+                            decoder = "kws/decoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx",
                             joiner = "kws/joiner-epoch-12-avg-2-chunk-16-left-64.int8.onnx",
                         ),
                         tokens = "kws/tokens.txt",
@@ -121,7 +137,10 @@ class WakeWordService : Service() {
                 stream.acceptWaveform(if (n == samples.size) samples else samples.copyOf(n), RATE)
                 while (kws.isReady(stream)) kws.decode(stream)
                 if (kws.getResult(stream).keyword.isNotBlank()) {
-                    kws.reset(stream)
+                    // A fresh stream, not reset(): reset left the encoder misaligned
+                    // (17 frames for a 16-frame chunk) and crashed the engine.
+                    stream.release()
+                    stream = kws.createStream()
                     rec.stop(); rec.release(); rec = null // hand the mic to the glass bar
                     wake()
                     Thread.sleep(2500)
@@ -179,6 +198,8 @@ class WakeWordService : Service() {
         private const val CHANNEL = "wake"
         private const val RATE = 16000
         private const val ACTION_OFF = "com.blueparticlestudios.pasiphae.WAKE_OFF"
+        private const val ACTION_UI_OPEN = "com.blueparticlestudios.pasiphae.UI_OPEN"
+        private const val ACTION_UI_CLOSED = "com.blueparticlestudios.pasiphae.UI_CLOSED"
 
         @Volatile var running = false
 
@@ -190,5 +211,17 @@ class WakeWordService : Service() {
         }
 
         fun stop(ctx: Context) = ctx.stopService(Intent(ctx, WakeWordService::class.java))
+
+        /**
+         * The listener runs in its own process (a native crash there can't take
+         * Pasiphae down), so the app tells it by intent when its windows open/close.
+         */
+        fun uiOpen(ctx: Context, open: Boolean) {
+            try {
+                ctx.startForegroundService(Intent(ctx, WakeWordService::class.java).setAction(if (open) ACTION_UI_OPEN else ACTION_UI_CLOSED))
+            } catch (e: Exception) {
+                Log.w(TAG, "wake word: ${e.message}")
+            }
+        }
     }
 }

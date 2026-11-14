@@ -57,15 +57,17 @@ open class MainActivity : FlutterActivity() {
     // Pasiphae's own windows listen for themselves; the wake word steps aside.
     override fun onResume() {
         super.onResume()
-        com.blueparticlestudios.pasiphae.core.wake.WakeWordService.uiOpen = true
-        // Keep "Hey Pasiphae" running if it's on (Android needs the app visible to start it).
-        if (getSharedPreferences("pasiphae", MODE_PRIVATE).getBoolean("wake_word", false) && !com.blueparticlestudios.pasiphae.core.wake.WakeWordService.running) {
-            com.blueparticlestudios.pasiphae.core.wake.WakeWordService.start(this)
+        // Keep "Hey Pasiphae" running if it's on (Android needs the app visible to
+        // start it), and paused while this window is open.
+        if (getSharedPreferences("pasiphae", MODE_PRIVATE).getBoolean("wake_word", false)) {
+            com.blueparticlestudios.pasiphae.core.wake.WakeWordService.uiOpen(this, true)
         }
     }
 
     override fun onPause() {
-        com.blueparticlestudios.pasiphae.core.wake.WakeWordService.uiOpen = false
+        if (getSharedPreferences("pasiphae", MODE_PRIVATE).getBoolean("wake_word", false)) {
+            com.blueparticlestudios.pasiphae.core.wake.WakeWordService.uiOpen(this, false)
+        }
         super.onPause()
     }
 
