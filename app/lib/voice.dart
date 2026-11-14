@@ -44,13 +44,15 @@ class Voice {
     await _stt.listen(
       onResult: (SpeechRecognitionResult r) => onText(r.recognizedWords, r.finalResult),
       onSoundLevelChange: onLevel,
+      // Requests to an assistant, not dictation: "search" mode ends when you
+      // pause instead of listening on, and is tuned for short commands.
       listenOptions: SpeechListenOptions(
         partialResults: true,
-        listenMode: ListenMode.dictation,
+        listenMode: ListenMode.search,
         cancelOnError: true,
         autoPunctuation: true,
-        pauseFor: const Duration(seconds: 3),
-        listenFor: const Duration(minutes: 2),
+        pauseFor: const Duration(milliseconds: 2200),
+        listenFor: const Duration(seconds: 60),
       ),
     );
   }

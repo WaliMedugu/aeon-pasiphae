@@ -154,7 +154,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     final s = _status;
     // The nav floats over content; it steps aside while the keyboard is up.
     final keyboard = MediaQuery.viewInsetsOf(context).bottom > 0;
-    final navSpace = keyboard ? 0.0 : 82 + MediaQuery.paddingOf(context).bottom;
+    final navSpace = keyboard ? 0.0 : 90 + MediaQuery.paddingOf(context).bottom;
     final pages = [
       HomeScreen(
         api: widget.api,

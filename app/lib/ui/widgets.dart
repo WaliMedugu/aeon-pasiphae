@@ -363,92 +363,172 @@ class OrbitRow extends StatelessWidget {
   }
 }
 
-/// Floating frosted pill with icons only. The middle item (Ask) glows.
+/// Floating frosted bar, icons only. Every icon is the same thin weight; the
+/// selected one turns white with a small dot under it. The assistant's slot
+/// sits in a gentle bump in the outline instead of looking like another control.
 class OrbitNav extends StatelessWidget {
   const OrbitNav({super.key, required this.index, required this.onSelect, required this.items, this.glow});
 
   final int index;
   final ValueChanged<int> onSelect;
 
-  /// icon, selected icon, label (for accessibility), badge count
+  /// icon, selected icon (unused: selection is shown by color and a dot), label, badge count
   final List<(IconData, IconData, String, int)> items;
 
-  /// Index of the item that always glows (the assistant).
+  /// Index of the item that sits in the bump (the assistant).
   final int? glow;
+
+  static const _barH = 64.0;
+  static const _bump = 11.0;
 
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(28, 0, 28, 14),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(34),
-        child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: 28, sigmaY: 28),
-          child: Container(
-            height: 68,
-            decoration: BoxDecoration(
-              color: const Color(0xB31A1A1F),
-              borderRadius: BorderRadius.circular(34),
-              border: Border.all(color: Orbit.hairline),
-            ),
-            child: Row(
+      padding: const EdgeInsets.fromLTRB(24, 0, 24, 12),
+      child: SizedBox(
+        height: _barH + _bump,
+        child: LayoutBuilder(
+          builder: (context, box) {
+            final w = box.maxWidth;
+            final shape = _NavShape(center: glow == null ? null : (glow! + 0.5) / items.length * w, bump: _bump, barH: _barH);
+            return Stack(
               children: [
-                for (final (i, (icon, iconOn, label, badge)) in items.indexed)
-                  Expanded(
-                    child: Semantics(
-                      selected: i == index,
-                      button: true,
-                      label: label,
-                      child: InkResponse(
-                        radius: 30,
-                        onTap: () {
-                          HapticFeedback.selectionClick();
-                          onSelect(i);
-                        },
-                        child: Center(
-                          child: Badge(
-                            isLabelVisible: badge > 0,
-                            backgroundColor: Orbit.amber,
-                            textColor: Orbit.space,
-                            label: Text('$badge'),
-                            child: i == glow ? _GlowIcon(icon: i == index ? iconOn : icon, on: i == index) : AnimatedSwitcher(
-                              duration: const Duration(milliseconds: 200),
-                              child: Icon(i == index ? iconOn : icon, key: ValueKey(i == index), size: 25, color: i == index ? Orbit.ink : Orbit.inkFaint),
+                Positioned.fill(
+                  child: ClipPath(
+                    clipper: shape,
+                    child: BackdropFilter(
+                      filter: ImageFilter.blur(sigmaX: 28, sigmaY: 28),
+                      child: const ColoredBox(color: Color(0xB8191920)),
+                    ),
+                  ),
+                ),
+                Positioned.fill(child: IgnorePointer(child: CustomPaint(painter: _NavRim(shape)))),
+                Row(
+                  children: [
+                    for (final (i, (icon, _, label, badge)) in items.indexed)
+                      Expanded(
+                        child: Semantics(
+                          selected: i == index,
+                          button: true,
+                          label: label,
+                          child: InkResponse(
+                            radius: 30,
+                            onTap: () {
+                              HapticFeedback.selectionClick();
+                              onSelect(i);
+                            },
+                            child: Padding(
+                              // The bumped item rides a little higher, into its bump.
+                              padding: EdgeInsets.only(top: i == glow ? 0 : _bump),
+                              child: Column(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  Badge(
+                                    isLabelVisible: badge > 0,
+                                    backgroundColor: Orbit.amber,
+                                    textColor: Orbit.space,
+                                    label: Text('$badge'),
+                                    child: AnimatedSwitcher(
+                                      duration: const Duration(milliseconds: 180),
+                                      child: Icon(
+                                        icon,
+                                        key: ValueKey(i == index),
+                                        size: 24,
+                                        color: i == index ? Orbit.ink : Orbit.inkFaint,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(height: 6),
+                                  AnimatedContainer(
+                                    duration: const Duration(milliseconds: 220),
+                                    curve: Curves.easeOutCubic,
+                                    width: i == index ? 4 : 0,
+                                    height: 4,
+                                    decoration: BoxDecoration(
+                                      color: i == glow ? Orbit.violet : Orbit.ink,
+                                      shape: BoxShape.circle,
+                                      boxShadow: i == index && i == glow ? [BoxShadow(color: Orbit.violet.withValues(alpha: 0.8), blurRadius: 6)] : null,
+                                    ),
+                                  ),
+                                ],
+                              ),
                             ),
                           ),
                         ),
                       ),
-                    ),
-                  ),
+                  ],
+                ),
               ],
-            ),
-          ),
+            );
+          },
         ),
       ),
     );
   }
 }
 
-class _GlowIcon extends StatelessWidget {
-  const _GlowIcon({required this.icon, required this.on});
+/// Pill outline with a soft hump rising over [center].
+class _NavShape extends CustomClipper<Path> {
+  const _NavShape({required this.center, required this.bump, required this.barH});
 
-  final IconData icon;
-  final bool on;
+  final double? center;
+  final double bump;
+  final double barH;
+
+  Path path(Size size) {
+    final w = size.width;
+    final r = barH / 2;
+    final top = bump;
+    final p = Path()..moveTo(r, top);
+    final cx = center;
+    if (cx != null) {
+      const hw = 30.0; // half-width of the crest
+      const shoulder = 22.0; // how far the slope reaches
+      p
+        ..lineTo(cx - hw - shoulder, top)
+        ..cubicTo(cx - hw, top, cx - hw * 0.6, 0, cx, 0)
+        ..cubicTo(cx + hw * 0.6, 0, cx + hw, top, cx + hw + shoulder, top);
+    }
+    p
+      ..lineTo(w - r, top)
+      ..arcToPoint(Offset(w - r, top + barH), radius: Radius.circular(r))
+      ..lineTo(r, top + barH)
+      ..arcToPoint(Offset(r, top), radius: Radius.circular(r))
+      ..close();
+    return p;
+  }
 
   @override
-  Widget build(BuildContext context) {
-    return Container(
-      width: 46,
-      height: 46,
-      decoration: BoxDecoration(
-        shape: BoxShape.circle,
-        gradient: on ? Orbit.glow : null,
-        color: on ? null : Orbit.glass,
-        boxShadow: [BoxShadow(color: Orbit.violet.withValues(alpha: on ? 0.55 : 0.25), blurRadius: on ? 22 : 14, spreadRadius: -4)],
-      ),
-      child: Icon(icon, size: 23, color: on ? Orbit.space : Orbit.violet),
+  Path getClip(Size size) => path(size);
+
+  @override
+  bool shouldReclip(_NavShape oldClipper) => oldClipper.center != center;
+}
+
+/// Hairline edge, a little brighter along the top where light would catch it.
+class _NavRim extends CustomPainter {
+  const _NavRim(this.shape);
+
+  final _NavShape shape;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final path = shape.path(size);
+    canvas.drawPath(
+      path,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1
+        ..shader = const LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [Color(0x3DFFFFFF), Color(0x0FFFFFFF)],
+        ).createShader(Offset.zero & size),
     );
   }
+
+  @override
+  bool shouldRepaint(_NavRim oldDelegate) => oldDelegate.shape.center != shape.center;
 }
 
 /// Short relative time: "now", "12s", "4m", "2h", "3d".

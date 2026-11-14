@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -7,7 +9,7 @@ import 'theme.dart';
 import 'widgets.dart';
 
 /// Type or talk. While you talk, your words appear as you say them; when you
-/// stop, they're sent (voice), or you press send (typing). Used in Ask and in
+/// stop, they're sent. Typing waits for you to press send. Used in Ask and in
 /// the power-button sheet.
 class Composer extends StatefulWidget {
   const Composer({
@@ -18,7 +20,11 @@ class Composer extends StatefulWidget {
     required this.onStop,
     this.listenOnStart = false,
     this.autoSendVoice = true,
-    this.autofocus = false,
+    this.bare = false,
+    this.leading,
+    this.maxLines = 5,
+    this.runningHint,
+    this.onListening,
   });
 
   final TextEditingController controller;
@@ -33,15 +39,29 @@ class Composer extends StatefulWidget {
 
   /// Send what you said when you stop talking.
   final bool autoSendVoice;
-  final bool autofocus;
+
+  /// No card of its own: the power-button sheet draws the glass around it.
+  final bool bare;
+  final Widget? leading;
+  final int maxLines;
+
+  /// Shown in the box while Pasiphae works ("Opening WhatsApp…").
+  final String? runningHint;
+
+  /// Told when the mic opens and closes (the sheet's glow follows it).
+  final ValueChanged<bool>? onListening;
 
   @override
   State<Composer> createState() => ComposerState();
 }
 
 class ComposerState extends State<Composer> {
+  static const _silence = Duration(seconds: 5);
+
   bool _listening = false;
   double _level = 0;
+  bool _sentThisTake = false;
+  Timer? _silenceTimer;
 
   @override
   void initState() {
@@ -53,9 +73,12 @@ class ComposerState extends State<Composer> {
   @override
   void dispose() {
     widget.controller.removeListener(_onText);
+    _silenceTimer?.cancel();
     if (_listening) Voice.instance.cancel();
     super.dispose();
   }
+
+  bool get listening => _listening;
 
   void _onText() => setState(() {});
 
@@ -67,12 +90,13 @@ class ComposerState extends State<Composer> {
     widget.onSend(text);
   }
 
-  /// Start (or finish) listening.
+  /// Start listening, or finish (and send) if already listening.
   Future<void> listen() async {
     if (_listening) {
-      await Voice.instance.stop(); // the final words arrive and are sent
+      await Voice.instance.stop(); // ends the take; _finish sends it
       return;
     }
+    if (widget.running) return;
     if (!await Voice.instance.init()) {
       if (mounted) {
         ScaffoldMessenger.maybeOf(context)?.showSnackBar(const SnackBar(content: Text('Voice input needs the microphone and Google speech on this phone.')));
@@ -80,25 +104,66 @@ class ComposerState extends State<Composer> {
       return;
     }
     HapticFeedback.selectionClick();
+
+    // Android restarts its transcript after a pause; keep what came before.
     final before = widget.controller.text.trim();
+    var kept = '';
+    var segment = '';
+    _sentThisTake = false;
     setState(() => _listening = true);
+    widget.onListening?.call(true);
+
+    // Nothing heard at all in 5 s: stop, so the mic never just hangs open.
+    _silenceTimer?.cancel();
+    _silenceTimer = Timer(_silence, () {
+      if (_listening && segment.isEmpty && kept.isEmpty) {
+        Voice.instance.cancel();
+        _finish(send: false);
+      }
+    });
+
     await Voice.instance.listen(
       onText: (words, done) {
         if (!mounted) return;
-        final text = before.isEmpty ? words : '$before $words';
-        widget.controller.value = TextEditingValue(text: text, selection: TextSelection.collapsed(offset: text.length));
-        if (done) {
-          setState(() => _listening = false);
-          if (widget.autoSendVoice && words.trim().isNotEmpty) _send();
+        final w = words.trim();
+        if (w.isNotEmpty) _silenceTimer?.cancel();
+        // A new segment that doesn't continue the last one: bank the last one.
+        if (segment.isNotEmpty && w.isNotEmpty && !_continues(segment, w)) {
+          kept = [kept, segment].where((x) => x.isNotEmpty).join(' ');
         }
+        segment = w;
+        final text = [before, kept, segment].where((x) => x.isNotEmpty).join(' ');
+        widget.controller.value = TextEditingValue(text: text, selection: TextSelection.collapsed(offset: text.length));
+        if (done) _finish(send: true);
       },
       onLevel: (l) {
-        if (mounted) setState(() => _level = ((l + 2) / 12).clamp(0.0, 1.0));
+        if (mounted && _listening) setState(() => _level = ((l + 2) / 12).clamp(0.0, 1.0));
       },
-      onDone: () {
-        if (mounted) setState(() => _listening = false);
-      },
+      onDone: () => _finish(send: true),
     );
+  }
+
+  /// The recognizer's partial results grow; a reset starts over with different words.
+  static bool _continues(String previous, String next) {
+    final a = previous.toLowerCase();
+    final b = next.toLowerCase();
+    final n = a.length < 6 ? a.length : 6;
+    return b.startsWith(a.substring(0, n)) || b.length >= a.length;
+  }
+
+  void _finish({required bool send}) {
+    _silenceTimer?.cancel();
+    if (!mounted) return;
+    final wasListening = _listening;
+    setState(() {
+      _listening = false;
+      _level = 0;
+    });
+    if (wasListening) widget.onListening?.call(false);
+    if (send && wasListening && widget.autoSendVoice && !_sentThisTake && widget.controller.text.trim().isNotEmpty) {
+      _sentThisTake = true;
+      _send();
+    }
   }
 
   @override
@@ -110,7 +175,59 @@ class ComposerState extends State<Composer> {
             ? (Ic.waveform, 'Finish speaking', listen, Orbit.ink, Orbit.space)
             : hasText
                 ? (Ic.send, 'Send', _send, Orbit.ink, Orbit.space)
-                : (Ic.mic, 'Speak', listen, Orbit.glassHigh, Orbit.ink);
+                : (Ic.mic, 'Speak', listen, widget.bare ? const Color(0x24FFFFFF) : Orbit.glassHigh, Orbit.ink);
+
+    final field = Row(
+      children: [
+        if (widget.leading != null) ...[widget.leading!, const SizedBox(width: 12)],
+        Expanded(
+          child: TextField(
+            controller: widget.controller,
+            minLines: 1,
+            maxLines: widget.maxLines,
+            enabled: !widget.running,
+            textInputAction: TextInputAction.send,
+            onSubmitted: (_) => _send(),
+            style: const TextStyle(color: Orbit.ink, fontSize: 16, height: 1.35),
+            decoration: InputDecoration(
+              hintText: widget.running ? (widget.runningHint ?? 'Working…') : (_listening ? 'Listening…' : 'Ask Pasiphae to do something'),
+              hintStyle: TextStyle(color: widget.bare ? const Color(0xB3FFFFFF) : Orbit.inkFaint),
+              filled: false,
+              border: InputBorder.none,
+              enabledBorder: InputBorder.none,
+              focusedBorder: InputBorder.none,
+              disabledBorder: InputBorder.none,
+            ),
+          ),
+        ),
+        const SizedBox(width: 6),
+        Semantics(
+          button: true,
+          label: label,
+          child: GestureDetector(
+            onTap: onTap,
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 160),
+              width: 46,
+              height: 46,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: bg,
+                border: widget.running ? Border.all(color: Orbit.amber.withValues(alpha: 0.6)) : null,
+                // While you talk the button breathes with your voice.
+                boxShadow: _listening ? [BoxShadow(color: Orbit.violet.withValues(alpha: 0.35 + _level * 0.5), blurRadius: 10 + _level * 18, spreadRadius: _level * 5)] : null,
+              ),
+              child: AnimatedSwitcher(
+                duration: const Duration(milliseconds: 160),
+                child: Icon(icon, key: ValueKey(icon), size: 21, color: fg),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+
+    if (widget.bare) return field;
 
     return AnimatedContainer(
       duration: const Duration(milliseconds: 120),
@@ -122,52 +239,7 @@ class ComposerState extends State<Composer> {
         radius: 30,
         tint: _listening ? Orbit.violet : null,
         padding: const EdgeInsets.fromLTRB(20, 4, 6, 4),
-        child: Row(
-          children: [
-            Expanded(
-              child: TextField(
-                controller: widget.controller,
-                autofocus: widget.autofocus,
-                minLines: 1,
-                maxLines: 5,
-                enabled: !widget.running,
-                textInputAction: TextInputAction.send,
-                onSubmitted: (_) => _send(),
-                style: const TextStyle(color: Orbit.ink, fontSize: 16, height: 1.35),
-                decoration: InputDecoration(
-                  hintText: _listening ? 'Listening…' : 'Ask Pasiphae to do something',
-                  filled: false,
-                  border: InputBorder.none,
-                  enabledBorder: InputBorder.none,
-                  focusedBorder: InputBorder.none,
-                  disabledBorder: InputBorder.none,
-                ),
-              ),
-            ),
-            const SizedBox(width: 6),
-            Semantics(
-              button: true,
-              label: label,
-              child: GestureDetector(
-                onTap: onTap,
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 200),
-                  width: 46,
-                  height: 46,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: bg,
-                    border: widget.running ? Border.all(color: Orbit.amber.withValues(alpha: 0.6)) : null,
-                  ),
-                  child: AnimatedSwitcher(
-                    duration: const Duration(milliseconds: 160),
-                    child: Icon(icon, key: ValueKey(icon), size: 21, color: fg),
-                  ),
-                ),
-              ),
-            ),
-          ],
-        ),
+        child: field,
       ),
     );
   }
