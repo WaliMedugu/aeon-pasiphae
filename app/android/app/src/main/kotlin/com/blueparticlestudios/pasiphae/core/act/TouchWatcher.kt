@@ -13,8 +13,8 @@ import com.blueparticlestudios.pasiphae.core.Core
 import com.blueparticlestudios.pasiphae.core.PasiphaeService
 
 /**
- * Notices when you touch the screen while Pasiphae is acting, so it stops
- * instead of fighting you for the phone. A 1×1 invisible overlay with
+ * Notices when you touch the screen while Pasiphae is acting, so it can ask
+ * you to hold on, wait for your hands to leave the screen, and carry on. A 1×1 invisible overlay with
  * FLAG_WATCH_OUTSIDE_TOUCH gets told about every touch elsewhere. Pasiphae's own
  * gestures are ignored by timing, and so are approval prompts.
  */
@@ -24,9 +24,30 @@ object TouchWatcher {
 
     @Volatile private var ignoreUntil = 0L
 
-    /** You touched the screen since [start]. */
+    /** You touched the screen since [start] (or since the last [holdOn]). */
     @Volatile var touched = false
         private set
+
+    @Volatile private var lastTouch = 0L
+    private var told = false
+
+    /**
+     * Ask you to hold on (once per task), then wait until nobody has touched the
+     * screen for [quietMs] (at most [maxMs]) before Pasiphae carries on.
+     */
+    suspend fun holdOn(svc: PasiphaeService, quietMs: Long = 1500, maxMs: Long = 15_000) {
+        if (!told) {
+            told = true
+            main.post { android.widget.Toast.makeText(svc, "Hold on, Pasiphae is working…", android.widget.Toast.LENGTH_SHORT).show() }
+        }
+        val until = SystemClock.uptimeMillis() + maxMs
+        while (SystemClock.uptimeMillis() < until && SystemClock.uptimeMillis() - lastTouch < quietMs) {
+            kotlinx.coroutines.delay(100)
+        }
+        touched = false
+        // Let the screen settle from whatever your touch did.
+        kotlinx.coroutines.delay(300)
+    }
 
     /** Pasiphae is about to inject a gesture lasting [ms]: that touch isn't you. */
     fun injecting(ms: Long) {
@@ -39,6 +60,7 @@ object TouchWatcher {
     @SuppressLint("ClickableViewAccessibility")
     fun start(svc: PasiphaeService) {
         touched = false
+        told = false
         ignoreUntil = SystemClock.uptimeMillis() + 400
         main.post {
             if (view != null) return@post
@@ -49,6 +71,7 @@ object TouchWatcher {
                     Core.approvals.list().isEmpty()
                 ) {
                     touched = true
+                    lastTouch = SystemClock.uptimeMillis()
                 }
                 false
             }

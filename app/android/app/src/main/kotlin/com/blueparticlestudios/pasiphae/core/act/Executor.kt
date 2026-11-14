@@ -138,15 +138,9 @@ class Executor(private val svc: PasiphaeService) {
             for ((i, raw) in steps.withIndex()) {
                 val step = raw as? JsonObject
                     ?: throw StepError("BAD_STEP", "Step ${i + 1} must be an object like {\"tap\": \"Send\"}")
-                // You touched the screen: you're in control now. Stop, don't fight.
-                if (TouchWatcher.touched) {
-                    results += buildJsonObject {
-                        put("step", i + 1); put("ok", false); put("error", "USER_TOOK_OVER")
-                        put("message", "They touched the screen, so Pasiphae stopped. Don't continue unless they ask again.")
-                    }
-                    stoppedAt = i + 1
-                    break
-                }
+                // You touched the screen: ask you to hold on, wait for your hands to
+                // leave it, then carry on (each step re-checks the screen anyway).
+                if (TouchWatcher.touched) TouchWatcher.holdOn(svc)
                 val r = runStep(i + 1, step)
                 results += r
                 if (r["ok"] == JsonPrimitive(true)) completed++
