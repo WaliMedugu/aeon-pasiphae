@@ -32,7 +32,7 @@ const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
 
 export function homePage(s: { hosted: boolean; paired?: boolean; online?: boolean }): string {
   if (s.hosted) {
-    return shell("Pasiphae", `<h1>Let your AI use your phone.</h1><p>Install the Pasiphae app, sign in, and connect Claude. Your phone stays in charge.</p>`);
+    return shell("Pasiphae", `<h1>Let your AI use your phone.</h1><p>Install the Pasiphae app, sign in, and ask. Your phone stays in charge.</p><p><a href="/privacy" style="color:var(--violet)">Privacy policy</a></p>`);
   }
   return shell(
     "Pasiphae relay",
@@ -92,5 +92,21 @@ if(s.state==='expired'){m.textContent='This request expired. Start connecting ag
 if(!s.online)m.textContent="Your phone isn't connected. Open Pasiphae on it; the request will appear there.";
 }catch(e){}setTimeout(poll,1500)}
 </script>`,
+  );
+}
+
+/** Public privacy policy (linked from the Google sign-in screen and the home page). */
+export function privacyPage(): string {
+  const s = (h: string, p: string) => `<h2 style="font-size:17px;margin:22px 0 6px">${h}</h2><p>${p}</p>`;
+  return shell(
+    "Pasiphae privacy policy",
+    `<h1>Privacy policy</h1><p class="muted">Last updated 14 November 2026</p>` +
+      `<p>Pasiphae lets an AI assistant use your Android phone for you, with your approval for anything that sends.</p>` +
+      s("Your account", "Your email address (and, if you sign in with Google, the name and email Google shares) is kept by our sign-in provider, Supabase, so you can sign in. We use Google data only to create and identify your account, never for anything else, and we follow the Google API Services User Data Policy, including its Limited Use requirements.") +
+      s("Your phone link", "To recognise your phone we store its public key and model name on our server (Cloudflare), with the approvals you give, the apps you connect, and a daily count of assistant requests.") +
+      s("What's on your screen", "When you ask the Pasiphae Assistant, or a Claude app you connected, to do something, the screen text and actions it needs pass through our server to carry out the request. We don't store them. For the built-in assistant, your request and that screen text are sent to Anthropic's Claude API to work out the next step. Your recent chat with the assistant stays on your phone and is sent along with each request.") +
+      s("Stays on your phone", "Your activity log, the notes you add about yourself, and your per-app settings never leave the phone.") +
+      s("Never", "No ads, no selling or sharing data. Password fields are never read, and banking, authenticator and password-manager apps are invisible to the assistant.") +
+      s("Deleting your data", "Signing out in the app unlinks your phone. To delete your account and everything stored for it, email blueparticlestudios@gmail.com."),
   );
 }

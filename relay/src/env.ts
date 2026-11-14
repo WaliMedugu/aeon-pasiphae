@@ -12,6 +12,8 @@ export interface Env {
   SUPABASE_URL?: string;
   /** Publishable (anon) key: safe to expose, the app needs it too. */
   SUPABASE_PUBLISHABLE_KEY?: string;
+  /** Google web client ID (public): the app's native Google sign-in asks for tokens for it. */
+  GOOGLE_CLIENT_ID?: string;
 
   // ── Built-in Pasiphae Assistant ──
   /** Secret. Enables the in-app assistant (Claude API, billed to Pasiphae). */

@@ -4,7 +4,7 @@ import { handleAssistant } from "./assistant";
 import { randomHex, safeEqual } from "./crypto";
 import { hub, isAllowedRedirect, isHosted, OWNER, type Env } from "./env";
 import { handleMcp } from "./mcp";
-import { authorizePage, homePage } from "./pages";
+import { authorizePage, homePage, privacyPage } from "./pages";
 
 /**
  * OAuth 2.1 (PKCE, dynamic client registration, refresh tokens) comes from
@@ -57,6 +57,7 @@ function config(url: URL, env: Env): Response {
     hosted: isHosted(env),
     supabase_url: env.SUPABASE_URL ?? null,
     supabase_key: env.SUPABASE_PUBLISHABLE_KEY ?? null,
+    google_client_id: env.GOOGLE_CLIENT_ID ?? null,
     mcp_url: `${url.origin}/mcp`,
     assistant: !!env.ANTHROPIC_API_KEY,
   });
@@ -69,6 +70,7 @@ async function handleDefault(request: Request, env: Env): Promise<Response> {
   if (path === "/" && request.method === "GET") {
     return html(homePage(isHosted(env) ? { hosted: true } : { hosted: false, ...(await hub(env).status()) }));
   }
+  if (path === "/privacy" && request.method === "GET") return html(privacyPage());
   if (path === "/authorize" && request.method === "GET") return authorize(request, env);
   if (path === "/authorize/start" && request.method === "POST") return authorizeStart(request, env);
   if (path === "/authorize/status" && request.method === "GET") return authorizeStatus(url, env);

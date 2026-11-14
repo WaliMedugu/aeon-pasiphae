@@ -7,7 +7,8 @@
   // Accounts (public values; the key is a publishable key, safe in clients).
   "vars": {
     "SUPABASE_URL": "https://uyjjpraoeszsgqzhyfpi.supabase.co",
-    "SUPABASE_PUBLISHABLE_KEY": "sb_publishable_S5XUiRX0i7LLf_lJGW9VPA_VDRnscL1"
+    "SUPABASE_PUBLISHABLE_KEY": "sb_publishable_S5XUiRX0i7LLf_lJGW9VPA_VDRnscL1",
+    "GOOGLE_CLIENT_ID": "126146206715-ghak2sujueq1mc9a3ggkt8qtpc658v22.apps.googleusercontent.com"
   },
   "observability": { "enabled": true },
 

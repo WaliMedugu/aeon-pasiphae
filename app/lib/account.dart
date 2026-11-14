@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:google_sign_in/google_sign_in.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
@@ -17,13 +18,14 @@ const loginCallback = 'pasiphae://login-callback';
 
 /// Public settings the server hands out at `/config`.
 class ServerConfig {
-  const ServerConfig({required this.relay, required this.hosted, this.supabaseUrl, this.supabaseKey, required this.mcpUrl, required this.assistant});
+  const ServerConfig({required this.relay, required this.hosted, this.supabaseUrl, this.supabaseKey, this.googleClientId, required this.mcpUrl, required this.assistant});
 
   factory ServerConfig.fromJson(String relay, Map<String, dynamic> j) => ServerConfig(
         relay: relay,
         hosted: j['hosted'] == true,
         supabaseUrl: j['supabase_url'] as String?,
         supabaseKey: j['supabase_key'] as String?,
+        googleClientId: j['google_client_id'] as String?,
         mcpUrl: '${j['mcp_url'] ?? '$relay/mcp'}',
         assistant: j['assistant'] == true,
       );
@@ -35,6 +37,9 @@ class ServerConfig {
   final String? supabaseUrl;
   final String? supabaseKey;
 
+  /// Google sign-in is on: the web client ID native sign-in requests tokens for.
+  final String? googleClientId;
+
   /// What you paste into Claude as a custom connector.
   final String mcpUrl;
 
@@ -45,6 +50,7 @@ class ServerConfig {
         'hosted': hosted,
         'supabase_url': supabaseUrl,
         'supabase_key': supabaseKey,
+        'google_client_id': googleClientId,
         'mcp_url': mcpUrl,
         'assistant': assistant,
       };
@@ -158,28 +164,11 @@ class Account {
     await Supabase.initialize(url: c.supabaseUrl!, publishableKey: c.supabaseKey!);
     _supabaseReady = true;
     Supabase.instance.client.auth.onAuthStateChange.listen((_) => _changes.add(null));
-    unawaited(_checkGoogle(c));
   }
 
-  /// Google sign-in is offered only when the server has it switched on.
-  bool google = false;
+  /// Google sign-in is offered when the server has a Google client set up.
+  bool get google => hosted && config?.googleClientId != null;
 
-  Future<void> _checkGoogle(ServerConfig c) async {
-    try {
-      final client = HttpClient()..connectionTimeout = const Duration(seconds: 8);
-      final req = await client.getUrl(Uri.parse('${c.supabaseUrl}/auth/v1/settings'));
-      req.headers.set('apikey', c.supabaseKey!);
-      final res = await req.close();
-      final j = jsonDecode(await utf8.decodeStream(res)) as Map<String, dynamic>;
-      client.close();
-      google = (j['external'] as Map?)?['google'] == true;
-      _changes.add(null);
-    } catch (_) {
-      // Email codes still work.
-    }
-  }
-
-  /// Emails a sign-in code (creates the account on first use).
   /// Emails a sign-in link (and a code, when the email template carries one).
   /// The link opens Pasiphae on this phone and signs in by itself (PKCE).
   Future<void> sendCode(String email) =>
@@ -188,9 +177,31 @@ class Account {
   Future<void> verifyCode(String email, String code) =>
       _auth!.verifyOTP(type: OtpType.email, email: email.trim(), token: code.trim());
 
-  /// Opens Google in the browser; the session arrives through [loginCallback].
-  Future<void> signInWithGoogle() =>
-      _auth!.signInWithOAuth(OAuthProvider.google, redirectTo: loginCallback, authScreenLaunchMode: LaunchMode.externalApplication);
+  bool _googleReady = false;
+
+  /// One-tap Google sign-in: the phone's own account sheet, no browser. Google
+  /// hands back an ID token for our web client; Supabase checks it and signs in.
+  /// Returns false when you closed the sheet.
+  Future<bool> signInWithGoogle() async {
+    final clientId = config?.googleClientId;
+    if (clientId == null) throw const AuthException('Google sign-in isn’t set up on this server.');
+    final google = GoogleSignIn.instance;
+    if (!_googleReady) {
+      await google.initialize(serverClientId: clientId);
+      _googleReady = true;
+    }
+    final GoogleSignInAccount account;
+    try {
+      account = await google.authenticate();
+    } on GoogleSignInException catch (e) {
+      if (e.code == GoogleSignInExceptionCode.canceled) return false;
+      throw AuthException('Google sign-in didn’t finish: ${e.description ?? e.code.name}');
+    }
+    final idToken = account.authentication.idToken;
+    if (idToken == null) throw const AuthException('Google didn’t return a sign-in token.');
+    await _auth!.signInWithIdToken(provider: OAuthProvider.google, idToken: idToken);
+    return true;
+  }
 
   Future<void> signOut() async {
     await _auth?.signOut();

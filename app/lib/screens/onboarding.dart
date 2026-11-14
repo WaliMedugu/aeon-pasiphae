@@ -308,6 +308,13 @@ class _AccountStepState extends State<_AccountStep> {
     if (_error == null && mounted) setState(() => _codeSent = true);
   }
 
+  /// Google: on success the account listener links the phone and moves on.
+  Future<void> _google() async {
+    var signedIn = false;
+    await _run(() async => signedIn = await _acct.signInWithGoogle());
+    if (signedIn && _error == null) await _link();
+  }
+
   Future<void> _verify() async {
     if (_busy) return;
     await _run(() => _acct.verifyCode(_email.text, _code.text));
@@ -433,7 +440,7 @@ class _AccountStepState extends State<_AccountStep> {
             const _OrLine(),
             const SizedBox(height: 18),
             OutlinedButton.icon(
-              onPressed: _busy ? null : () => _run(_acct.signInWithGoogle),
+              onPressed: _busy ? null : _google,
               style: OutlinedButton.styleFrom(
                 minimumSize: const Size.fromHeight(54),
                 foregroundColor: Orbit.ink,
