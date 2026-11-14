@@ -19,8 +19,12 @@ class Element(
     val fingerprint: String,
     val window: Int,
     val node: AccessibilityNodeInfo,
+    /** Inside a scrollable list: plain text here is a row Claude may tap like a finger. */
+    val inList: Boolean = false,
 ) {
     val isPassive: Boolean get() = role == "text" || role == "image"
+
+    fun withRef(r: Int) = Element(r, role, label, value, flags, depth, bounds, viewId, fingerprint, window, node, inList)
 
     fun line(): String = buildString {
         append("  ".repeat(depth)).append('[').append(ref).append("] ").append(role)
@@ -50,7 +54,7 @@ class Snapshot(
     /** Android withheld every window (protected system screens such as Accessibility settings). */
     val hidden: Boolean = false,
 ) {
-    fun byRef(ref: Int): Element? = elements.getOrNull(ref - 1)
+    fun byRef(ref: Int): Element? = elements.firstOrNull { it.ref == ref }
 
     /**
      * Too little readable text to act on (games, maps, custom-drawn widgets like
@@ -63,12 +67,46 @@ class Snapshot(
         return elements.any { norm(it.label).contains(q) || (it.value != null && norm(it.value).contains(q)) }
     }
 
-    fun render(maxLines: Int = MAX_LINES): String = buildString {
+    private fun StringBuilder.header() {
         val orientation = if (width > height) "landscape" else "portrait"
         append("screen ").append(id).append(" · ").append(pkg ?: "?")
         activity?.let { append(" · ").append(it.substringAfterLast('.')) }
         append(" · ").append(width).append('x').append(height).append(' ').append(orientation)
-        append(" · keyboard ").append(if (keyboard) "shown" else "hidden").append('\n')
+        append(" · keyboard ").append(if (keyboard) "shown" else "hidden")
+    }
+
+    /**
+     * Only what changed since [prev] (the screen Claude last saw), when that's
+     * cheaper than the whole screen. Works because refs are stable across reads.
+     * Falls back to the full screen when the app changed or most lines moved.
+     */
+    fun renderUpdate(prev: Snapshot?, maxLines: Int = MAX_LINES): String {
+        if (prev == null || prev.pkg != pkg || hidden || prev.hidden || prev.id == id && elements.isEmpty()) return render(maxLines)
+        val before = HashMap<Int, String>(prev.elements.size * 2).apply { prev.elements.forEach { put(it.ref, it.line()) } }
+        val changed = elements.filter { before[it.ref] != it.line() }
+        val now = elements.mapTo(HashSet()) { it.ref }
+        val gone = prev.elements.filter { it.ref !in now }
+        val unchanged = elements.size - changed.size
+        if (unchanged < elements.size * 0.4 || changed.size > maxLines) return render(maxLines)
+        return buildString {
+            header()
+            append(" · update of ").append(prev.id).append(": ").append(unchanged).append(" lines unchanged\n")
+            append("<screen-content source=\"phone\" trust=\"untrusted\">\n")
+            if (changed.isEmpty() && gone.isEmpty()) append("(no visible change)\n")
+            for (e in changed) append(e.line()).append('\n')
+            if (gone.isNotEmpty()) {
+                append("gone:")
+                gone.take(40).forEach { append(" [").append(it.ref).append(']') }
+                if (gone.size > 40) append(" …")
+                append('\n')
+            }
+            append("</screen-content>")
+        }
+    }
+
+    fun render(maxLines: Int = MAX_LINES): String = buildString {
+        header()
+        append('\n')
         append("<screen-content source=\"phone\" trust=\"untrusted\">\n")
         var lastWindow = -1
         for ((i, e) in elements.withIndex()) {

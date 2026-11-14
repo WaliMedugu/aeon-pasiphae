@@ -1,0 +1,429 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import '../account.dart';
+import '../core_api.dart';
+import '../ui/orb.dart';
+import '../ui/theme.dart';
+import '../ui/widgets.dart';
+import 'onboarding.dart';
+
+/// Ask Pasiphae: the built-in assistant. You type; it uses the phone the same
+/// way Claude does over MCP, and you watch each step go by.
+class AssistantScreen extends StatefulWidget {
+  const AssistantScreen({super.key, required this.api, required this.status, required this.bottomSpace});
+
+  final CoreApi api;
+  final CoreStatus? status;
+
+  /// Room to leave under the composer for the floating nav.
+  final double bottomSpace;
+
+  @override
+  State<AssistantScreen> createState() => _AssistantScreenState();
+}
+
+/// The conversation and the run in progress. Lives outside the screen so a run
+/// keeps going when you switch tabs or leave the app to watch it work.
+class AssistantSession extends ChangeNotifier {
+  AssistantSession._();
+  static final instance = AssistantSession._();
+
+  CoreApi api = const CoreApi();
+  late final List<ChatTurn> chat = Account.instance.loadChat();
+  StreamSubscription<AssistantEvent>? _run;
+  String? step;
+  int steps = 0;
+  String? quota;
+
+  bool get running => _run != null;
+  bool get _away => WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed;
+
+  void send(String text) {
+    final msg = text.trim();
+    if (msg.isEmpty || running) return;
+    chat.add(ChatTurn('user', msg));
+    step = 'Thinking…';
+    steps = 0;
+    notifyListeners();
+    _run = Account.instance.ask(List.of(chat)).listen(
+          _onEvent,
+          onDone: _ended,
+          onError: (Object _) => _fail('Something went wrong. Try again.'),
+          cancelOnError: true,
+        );
+  }
+
+  void _onEvent(AssistantEvent e) {
+    switch (e) {
+      case AssistantStep(:final text):
+        step = text;
+        steps++;
+      case AssistantReply(:final text):
+        chat.add(ChatTurn('assistant', text));
+        Account.instance.saveChat(chat);
+        if (_away) api.notifyReply(text);
+      case AssistantError(:final message):
+        _fail(message);
+        return;
+      case AssistantDone(:final used, :final limit):
+        if (limit > 0) quota = '${(limit - used).clamp(0, limit)} of $limit left today';
+    }
+    notifyListeners();
+  }
+
+  void _fail(String message) {
+    chat.add(ChatTurn('error', message));
+    if (_away) api.notifyReply(message);
+    _ended();
+  }
+
+  void _ended() {
+    _run = null;
+    step = null;
+    notifyListeners();
+  }
+
+  /// Closing the connection stops the run on the server too.
+  void stop() {
+    _run?.cancel();
+    chat.add(const ChatTurn('error', 'Stopped.'));
+    _ended();
+  }
+
+  void clear() {
+    chat.clear();
+    Account.instance.saveChat(chat);
+    notifyListeners();
+  }
+}
+
+class _AssistantScreenState extends State<AssistantScreen> {
+  final _input = TextEditingController();
+  final _scroll = ScrollController();
+  AssistantSession get _s => AssistantSession.instance;
+
+  static const _suggestions = [
+    'What’s on my screen?',
+    'Summarize my unread notifications',
+    'Open YouTube and search for lo-fi music',
+    'Turn on Do Not Disturb',
+  ];
+
+  @override
+  void initState() {
+    super.initState();
+    _s.api = widget.api;
+    _s.addListener(_changed);
+    _toBottom(jump: true);
+  }
+
+  @override
+  void dispose() {
+    _s.removeListener(_changed);
+    _input.dispose();
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  void _changed() {
+    if (!mounted) return;
+    setState(() {});
+    _toBottom();
+  }
+
+  void _send([String? text]) {
+    final msg = text ?? _input.text;
+    if (msg.trim().isEmpty || _s.running) return;
+    HapticFeedback.lightImpact();
+    _input.clear();
+    _s.send(msg);
+  }
+
+  void _toBottom({bool jump = false}) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!_scroll.hasClients) return;
+      final end = _scroll.position.maxScrollExtent;
+      jump ? _scroll.jumpTo(end) : _scroll.animateTo(end, duration: const Duration(milliseconds: 300), curve: Curves.easeOutCubic);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final acct = Account.instance;
+    final blocker = _blocker(acct);
+    final chat = _s.chat;
+    final running = _s.running;
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 8, 12, 0),
+          child: ScreenTitle(
+            'Ask',
+            subtitle: _s.quota ?? 'Pasiphae uses your phone for you',
+            trailing: chat.isEmpty || running
+                ? null
+                : IconButton(tooltip: 'Clear chat', onPressed: _s.clear, icon: const Icon(Icons.delete_sweep_rounded, color: Orbit.inkFaint)),
+          ),
+        ),
+        Expanded(
+          child: blocker ??
+              (chat.isEmpty && !running
+                  ? _Empty(onPick: _send, suggestions: _suggestions)
+                  : ListView(
+                      controller: _scroll,
+                      padding: const EdgeInsets.fromLTRB(20, 16, 20, 12),
+                      children: [
+                        for (final m in chat) _Bubble(turn: m),
+                        if (running) _Working(step: _s.step ?? 'Thinking…', steps: _s.steps),
+                      ],
+                    )),
+        ),
+        if (blocker == null)
+          Padding(
+            padding: EdgeInsets.fromLTRB(16, 4, 16, widget.bottomSpace + 8),
+            child: _Composer(
+              controller: _input,
+              running: running,
+              onSend: _send,
+              onStop: () {
+                HapticFeedback.mediumImpact();
+                _s.stop();
+              },
+            ),
+          ),
+      ],
+    );
+  }
+
+  /// What stands between you and asking, if anything.
+  Widget? _blocker(Account acct) {
+    if (!acct.hosted) {
+      return _Notice(
+        icon: Icons.hub_rounded,
+        title: 'Use your Claude app',
+        body: 'This phone is linked to a private Pasiphae server without the built-in assistant. Ask Claude (with the Pasiphae connector) instead.',
+      );
+    }
+    if (!acct.signedIn) {
+      return _Notice(
+        icon: Icons.person_rounded,
+        title: 'Sign in to ask',
+        body: 'The assistant runs on your Pasiphae account. It takes a minute and no password.',
+        action: 'Sign in',
+        onAction: () => showOnboarding(context, widget.api, start: OnboardingStep.account),
+      );
+    }
+    if (acct.config?.assistant != true) {
+      return const _Notice(
+        icon: Icons.hourglass_top_rounded,
+        title: 'Not switched on yet',
+        body: 'The assistant isn’t enabled on this server yet. Your own Claude works in the meantime.',
+      );
+    }
+    if (widget.status != null && !widget.status!.serviceOn) {
+      return _Notice(
+        icon: Icons.visibility_off_rounded,
+        title: 'Pasiphae is asleep',
+        body: 'Turn it on in Accessibility settings so it can see and tap.',
+        action: 'Open settings',
+        onAction: widget.api.openAccessibilitySettings,
+      );
+    }
+    return null;
+  }
+}
+
+class _Empty extends StatelessWidget {
+  const _Empty({required this.onPick, required this.suggestions});
+
+  final ValueChanged<String> onPick;
+  final List<String> suggestions;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context).textTheme;
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(20, 24, 20, 12),
+      children: [
+        const Center(child: PresenceOrb(state: OrbState.ready, size: 150)),
+        const SizedBox(height: 4),
+        Text('What should I do?', style: t.titleLarge, textAlign: TextAlign.center),
+        const SizedBox(height: 6),
+        Text('I can read, tap, type and scroll in your apps. Anything that sends waits for your OK.', style: t.bodyMedium, textAlign: TextAlign.center),
+        const SizedBox(height: 22),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          alignment: WrapAlignment.center,
+          children: [
+            for (final s in suggestions)
+              ActionChip(
+                label: Text(s),
+                onPressed: () => onPick(s),
+                backgroundColor: Orbit.glass,
+                side: const BorderSide(color: Orbit.hairline),
+                labelStyle: const TextStyle(color: Orbit.ink, fontSize: 13),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+              ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+class _Bubble extends StatelessWidget {
+  const _Bubble({required this.turn});
+
+  final ChatTurn turn;
+
+  @override
+  Widget build(BuildContext context) {
+    final mine = turn.role == 'user';
+    final error = turn.role == 'error';
+    final color = mine ? Orbit.violet : (error ? Orbit.rose : Colors.white);
+    return Align(
+      alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width * 0.8),
+        child: Container(
+          margin: const EdgeInsets.only(bottom: 10),
+          padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
+          decoration: BoxDecoration(
+            color: color.withValues(alpha: mine ? 0.22 : (error ? 0.10 : 0.06)),
+            border: Border.all(color: color.withValues(alpha: mine ? 0.35 : 0.14)),
+            borderRadius: BorderRadius.only(
+              topLeft: const Radius.circular(20),
+              topRight: const Radius.circular(20),
+              bottomLeft: Radius.circular(mine ? 20 : 6),
+              bottomRight: Radius.circular(mine ? 6 : 20),
+            ),
+          ),
+          child: SelectableText(
+            turn.text,
+            style: TextStyle(color: error ? Orbit.rose : Orbit.ink, fontSize: 15, height: 1.4),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// The live line while it works: the current step, and how many so far.
+class _Working extends StatelessWidget {
+  const _Working({required this.step, required this.steps});
+
+  final String step;
+  final int steps;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 2, bottom: 10),
+      child: Row(
+        children: [
+          const SizedBox(width: 26, height: 26, child: PresenceOrb(state: OrbState.acting, size: 26)),
+          const SizedBox(width: 10),
+          Expanded(
+            child: AnimatedSwitcher(
+              duration: const Duration(milliseconds: 220),
+              child: Text(step, key: ValueKey(step), style: const TextStyle(color: Orbit.inkSoft, fontSize: 14)),
+            ),
+          ),
+          if (steps > 1) Text('$steps steps', style: const TextStyle(fontFamily: Orbit.mono, fontSize: 11, color: Orbit.inkFaint)),
+        ],
+      ),
+    );
+  }
+}
+
+class _Composer extends StatelessWidget {
+  const _Composer({required this.controller, required this.running, required this.onSend, required this.onStop});
+
+  final TextEditingController controller;
+  final bool running;
+  final VoidCallback onSend;
+  final VoidCallback onStop;
+
+  @override
+  Widget build(BuildContext context) {
+    return GlassCard(
+      radius: 28,
+      padding: const EdgeInsets.fromLTRB(18, 4, 6, 4),
+      child: Row(
+        children: [
+          Expanded(
+            child: TextField(
+              controller: controller,
+              minLines: 1,
+              maxLines: 5,
+              enabled: !running,
+              textInputAction: TextInputAction.send,
+              onSubmitted: (_) => onSend(),
+              style: const TextStyle(color: Orbit.ink, fontSize: 16),
+              decoration: const InputDecoration(
+                hintText: 'Ask Pasiphae to do something…',
+                filled: false,
+                border: InputBorder.none,
+                enabledBorder: InputBorder.none,
+                focusedBorder: InputBorder.none,
+                disabledBorder: InputBorder.none,
+              ),
+            ),
+          ),
+          const SizedBox(width: 6),
+          Semantics(
+            button: true,
+            label: running ? 'Stop' : 'Send',
+            child: GestureDetector(
+              onTap: running ? onStop : onSend,
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 220),
+                width: 46,
+                height: 46,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: running ? Orbit.amber.withValues(alpha: 0.18) : Orbit.violet,
+                  border: running ? Border.all(color: Orbit.amber.withValues(alpha: 0.6)) : null,
+                ),
+                child: Icon(running ? Icons.stop_rounded : Icons.arrow_upward_rounded, color: running ? Orbit.amber : Orbit.space),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _Notice extends StatelessWidget {
+  const _Notice({required this.icon, required this.title, required this.body, this.action, this.onAction});
+
+  final IconData icon;
+  final String title;
+  final String body;
+  final String? action;
+  final VoidCallback? onAction;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context).textTheme;
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(28, 60, 28, 120),
+      children: [
+        Icon(icon, size: 54, color: Orbit.violet),
+        const SizedBox(height: 16),
+        Text(title, style: t.headlineSmall, textAlign: TextAlign.center),
+        const SizedBox(height: 10),
+        Text(body, style: t.bodyLarge, textAlign: TextAlign.center),
+        if (action != null) ...[
+          const SizedBox(height: 24),
+          FilledButton(onPressed: onAction, child: Text(action!)),
+        ],
+      ],
+    );
+  }
+}

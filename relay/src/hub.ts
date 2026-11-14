@@ -93,7 +93,7 @@ export class PhoneHub extends DurableObject<Env> {
       }
       case "grants": {
         const api = getOAuthApi(helperOAuthOptions, this.env);
-        const list = await api.listUserGrants(OWNER);
+        const list = await api.listUserGrants(await this.owner());
         const clients = await Promise.all(list.items.map((g) => api.lookupClient(g.clientId)));
         ws.send(
           JSON.stringify({
@@ -109,7 +109,7 @@ export class PhoneHub extends DurableObject<Env> {
         break;
       }
       case "revoke": {
-        await getOAuthApi(helperOAuthOptions, this.env).revokeGrant(String(msg.grant_id), OWNER);
+        await getOAuthApi(helperOAuthOptions, this.env).revokeGrant(String(msg.grant_id), await this.owner());
         ws.send(JSON.stringify({ type: "revoked", req: msg.req, grant_id: msg.grant_id }));
         break;
       }
@@ -138,9 +138,28 @@ export class PhoneHub extends DurableObject<Env> {
     return this.ctx.storage.get<Device>("device");
   }
 
-  async pairDevice(publicKey: string, name: string): Promise<void> {
+  async pairDevice(publicKey: string, name: string, ownerId: string = OWNER, email = ""): Promise<void> {
     await this.ctx.storage.put("device", { publicKey, name, pairedAt: Date.now() } satisfies Device);
+    await this.ctx.storage.put("owner", ownerId);
+    if (email) await this.ctx.storage.put("email", email);
     for (const ws of this.ctx.getWebSockets("phone")) ws.close(4002, "re-paired");
+  }
+
+  /** The account this hub belongs to: the Supabase user id, or "owner" when self-hosted. */
+  private async owner(): Promise<string> {
+    return (await this.ctx.storage.get<string>("owner")) ?? OWNER;
+  }
+
+  // ── built-in assistant quota (free beta) ────────────────────────────────
+
+  /** Counts one assistant request; false once today's limit is used up. */
+  async takeAssistantQuota(limit: number): Promise<{ ok: boolean; used: number; limit: number }> {
+    const day = new Date().toISOString().slice(0, 10);
+    const key = `quota:${day}`;
+    const used = (await this.ctx.storage.get<number>(key)) ?? 0;
+    if (used >= limit) return { ok: false, used, limit };
+    await this.ctx.storage.put(key, used + 1);
+    return { ok: true, used: used + 1, limit };
   }
 
   async status(): Promise<{ paired: boolean; online: boolean; device?: string; lastSeen?: number }> {
@@ -198,9 +217,11 @@ export class PhoneHub extends DurableObject<Env> {
 
   // ── sign-in approvals (OAuth consent happens on the phone) ──────────────
 
-  async createApproval(authRequest: AuthRequest, client: string, redirectHost: string): Promise<string> {
+  async createApproval(authRequest: AuthRequest, client: string, redirectHost: string, code?: string): Promise<string> {
+    // Don't let anyone flood a phone with prompts by typing its owner's email.
+    if ((await this.openApprovals()).length >= 3) throw new Error("Too many pending sign-ins for this phone. Try again in a few minutes.");
     const id = randomHex(16);
-    const a: Approval = { id, authRequest, client, redirectHost, state: "pending", createdAt: Date.now() };
+    const a: Approval = { id, authRequest, client, redirectHost, code, state: "pending", createdAt: Date.now() };
     await this.ctx.storage.put(`approval:${id}`, a);
     this.phone()?.send(JSON.stringify(approvalMessage(a)));
     return id;
@@ -228,7 +249,7 @@ export class PhoneHub extends DurableObject<Env> {
 const APPROVAL_TTL_MS = 5 * 60_000;
 
 function approvalMessage(a: Approval) {
-  return { type: "approval", id: a.id, client: a.client, redirect_host: a.redirectHost, created_at: a.createdAt };
+  return { type: "approval", id: a.id, client: a.client, redirect_host: a.redirectHost, created_at: a.createdAt, code: a.code };
 }
 
 interface Attachment {
@@ -248,6 +269,8 @@ export interface Approval {
   authRequest: AuthRequest;
   client: string;
   redirectHost: string;
+  /** Number shown on the sign-in page and on the phone: they must match. */
+  code?: string;
   state: "pending" | "approved" | "denied";
   createdAt: number;
 }

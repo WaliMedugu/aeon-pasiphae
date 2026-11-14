@@ -61,7 +61,7 @@ auth.search = new URLSearchParams({
   resource: `${base}/mcp`,
 }).toString();
 const page = await (await fetch(auth)).text();
-const approvalId = (page.match(/const id="([0-9a-f]+)"/) || [])[1];
+const [, approvalId, approvalUser = ""] = page.match(/let approval="([0-9a-f]+)",user="([^"]*)"/) || [];
 if (!ok("authorize page asks the phone", !!approvalId, approvalId)) {
   log(page.slice(0, 400));
   process.exit(1);
@@ -70,7 +70,7 @@ log("  → approve the request on the phone now…");
 
 let redirect;
 for (let i = 0; i < 120 && !redirect; i++) {
-  const s = await json(await fetch(`${base}/authorize/status?id=${approvalId}`));
+  const s = await json(await fetch(`${base}/authorize/status?id=${approvalId}&u=${encodeURIComponent(approvalUser)}`));
   if (s.redirect) redirect = s.redirect;
   else if (s.state === "expired") break;
   else await new Promise((r) => setTimeout(r, 1000));

@@ -1,0 +1,203 @@
+// The built-in Pasiphae Assistant: for people without their own Claude account.
+// The app sends a message; this runs Claude (Anthropic API, billed to Pasiphae)
+// with the same phone tools Claude gets over MCP, and streams progress back.
+
+import Anthropic from "@anthropic-ai/sdk";
+import { bearer, userFromToken } from "./accounts";
+import { hub, isHosted, type Env } from "./env";
+import { callTool, INSTRUCTIONS, TOOLS, type ToolContent, type ToolResult } from "./mcp";
+
+const DEFAULT_MODEL = "claude-sonnet-5-5";
+const MAX_TURNS = 16;
+const MAX_HISTORY = 20;
+
+const SYSTEM = `You are Pasiphae, an assistant that uses the user's Android phone for them. You're talking to them inside the Pasiphae app, on that same phone.
+${INSTRUCTIONS}
+Before writing a message as the user, read their notes with phone_memory {"action":"get","app":"me"} once.
+Answer briefly in plain words when done: what you did, what you found, or what you need from them.`;
+
+/** Anthropic tool definitions built from the MCP tools: one source of truth. */
+const API_TOOLS: Anthropic.Beta.BetaTool[] = TOOLS.map((t) => ({
+  name: t.name,
+  description: t.description,
+  input_schema: t.inputSchema as Anthropic.Beta.BetaTool.InputSchema,
+  eager_input_streaming: true,
+}));
+
+interface ChatTurn {
+  role: "user" | "assistant";
+  text: string;
+}
+
+export async function handleAssistant(request: Request, env: Env): Promise<Response> {
+  if (!env.ANTHROPIC_API_KEY) return json({ error: "The built-in assistant isn't enabled on this server." }, 503);
+  if (!isHosted(env)) return json({ error: "The built-in assistant needs accounts (hosted mode)." }, 503);
+  const user = await userFromToken(env, bearer(request));
+  if (!user) return json({ error: "Sign in again." }, 401);
+
+  let body: { messages?: ChatTurn[] };
+  try {
+    body = await request.json();
+  } catch {
+    return json({ error: "Send JSON." }, 400);
+  }
+  const history = (body.messages ?? []).filter((m) => (m.role === "user" || m.role === "assistant") && typeof m.text === "string").slice(-MAX_HISTORY);
+  if (history.length === 0 || history[history.length - 1].role !== "user") return json({ error: "The last message must be from you." }, 400);
+
+  const quota = await hub(env, user.id).takeAssistantQuota(Number(env.ASSISTANT_DAILY_LIMIT ?? "40"));
+  if (!quota.ok) {
+    return json({ error: `You've used today's ${quota.limit} free assistant requests. They reset at midnight UTC, or connect your own Claude.` }, 429);
+  }
+
+  const { readable, writable } = new TransformStream();
+  const writer = writable.getWriter();
+  const enc = new TextEncoder();
+  // The app closing the connection (its Stop button) ends the run at the next step.
+  let gone = false;
+  const write = async (chunk: string) => {
+    if (gone) return;
+    try {
+      await writer.write(enc.encode(chunk));
+    } catch {
+      gone = true;
+    }
+  };
+  const send = (event: string, data: unknown) => write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+  // Comment lines keep mobile networks and proxies from dropping a quiet stream.
+  const ping = setInterval(() => void write(": ping\n\n"), 15_000);
+
+  // The loop runs while the response streams; the Worker keeps it alive until the stream closes.
+  (async () => {
+    try {
+      const reply = await runAgent(env, user.id, history, async (status) => {
+        await send("step", { text: status });
+        if (gone) throw new Stopped();
+      });
+      await send("reply", { text: reply });
+    } catch (e) {
+      if (!(e instanceof Stopped)) await send("error", { message: friendlyError(e) });
+    } finally {
+      clearInterval(ping);
+      await send("done", { used: quota.used, limit: quota.limit });
+      if (!gone) await writer.close().catch(() => {});
+    }
+  })();
+
+  return new Response(readable, {
+    headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-store", "X-Accel-Buffering": "no" },
+  });
+}
+
+async function runAgent(env: Env, userId: string, history: ChatTurn[], onStep: (s: string) => Promise<void>): Promise<string> {
+  const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY });
+  const messages: Anthropic.Beta.BetaMessageParam[] = history.map((m) => ({ role: m.role, content: m.text }));
+
+  const model = env.ASSISTANT_MODEL || DEFAULT_MODEL;
+  // Speed and cost first: driving a phone is many short, tool-heavy turns.
+  // Sonnet 5.5 skips up-front thinking ("between_tools") and only jots notes between actions.
+  const speed = model === "claude-sonnet-5-5" ? { thinking: { type: "between_tools" } } : {};
+  // Opus routes classifier refusals to a fallback model server-side (not offered on other tiers).
+  const fallback = model.startsWith("claude-opus") ? { betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" } : {};
+  const effort = (env.ASSISTANT_EFFORT || "low") as "low" | "medium" | "high";
+
+  for (let turn = 0; turn < MAX_TURNS; turn++) {
+    const params = {
+      model,
+      max_tokens: 8000,
+      system: SYSTEM,
+      tools: API_TOOLS,
+      messages,
+      // Tools + system + history are re-sent every turn: cache the prefix (reads cost ~10%).
+      cache_control: { type: "ephemeral" },
+      output_config: { effort },
+      ...speed,
+      ...fallback,
+    } as unknown as Anthropic.Beta.MessageCreateParamsStreaming;
+    const message = await client.beta.messages.stream(params).finalMessage();
+
+    if (message.stop_reason === "refusal") return "I can't help with that one.";
+    const toolUses = message.content.filter((b): b is Anthropic.Beta.BetaToolUseBlock => b.type === "tool_use");
+    if (message.stop_reason === "max_tokens" && toolUses.length) throw new Error("The request was too long to finish. Try asking in smaller steps.");
+
+    messages.push({ role: "assistant", content: message.content });
+    if (toolUses.length === 0) {
+      return message.content
+        .filter((b): b is Anthropic.Beta.BetaTextBlock => b.type === "text")
+        .map((b) => b.text)
+        .join("\n")
+        .trim() || "Done.";
+    }
+
+    // One pair of hands: run the phone tools in order, return all results together.
+    const results: Anthropic.Beta.BetaToolResultBlockParam[] = [];
+    for (const use of toolUses) {
+      const input = (use.input ?? {}) as Record<string, unknown>;
+      const invalid = validate(use.name, input);
+      if (invalid) {
+        results.push({ type: "tool_result", tool_use_id: use.id, content: invalid, is_error: true });
+        continue;
+      }
+      await onStep(describeStep(use.name, input));
+      const result = await callTool(env, userId, use.name, input);
+      results.push({ type: "tool_result", tool_use_id: use.id, content: toApiContent(result), is_error: result.isError ?? false });
+    }
+    messages.push({ role: "user", content: results });
+  }
+  return "That took more steps than I'm allowed in one go. Tell me to continue and I'll pick up from here.";
+}
+
+/** Eager input streaming means the server no longer validates inputs: check the essentials here. */
+function validate(name: string, input: Record<string, unknown>): string | null {
+  if (typeof input !== "object" || input === null) return "INVALID_INPUT: expected an object";
+  if (name === "phone_act" && !Array.isArray(input.steps)) return "INVALID_INPUT: phone_act needs steps: [...]";
+  if (name === "phone_result" && typeof input.job_id !== "string") return "INVALID_INPUT: phone_result needs job_id";
+  if (name === "phone_memory" && typeof input.action !== "string") return "INVALID_INPUT: phone_memory needs action";
+  return null;
+}
+
+function toApiContent(r: ToolResult): Array<Anthropic.Beta.BetaTextBlockParam | Anthropic.Beta.BetaImageBlockParam> {
+  return r.content.map((c: ToolContent) =>
+    c.type === "text"
+      ? { type: "text" as const, text: c.text }
+      : { type: "image" as const, source: { type: "base64" as const, media_type: c.mimeType as "image/jpeg", data: c.data } },
+  );
+}
+
+/** "Opening WhatsApp…" rather than tool names: what the user sees while it works. */
+function describeStep(name: string, input: Record<string, any>): string {
+  switch (name) {
+    case "phone_act": {
+      const first = (input.steps as any[])?.[0] ?? {};
+      if (first.open_app) return `Opening ${typeof first.open_app === "string" ? first.open_app : first.open_app.app}…`;
+      if (first.open_url) return "Opening a link…";
+      if (first.type) return "Typing…";
+      if (first.read) return "Reading the list…";
+      if (first.scroll) return "Scrolling…";
+      return "Using your phone…";
+    }
+    case "phone_observe":
+      return "Looking at the screen…";
+    case "phone_notifications":
+      return input.action === "reply" ? "Replying…" : "Checking notifications…";
+    case "phone_apps":
+      return "Finding the app…";
+    case "phone_memory":
+      return "Checking my notes…";
+    default:
+      return "Working…";
+  }
+}
+
+function friendlyError(e: unknown): string {
+  if (e instanceof Anthropic.RateLimitError) return "The assistant is busy right now. Try again in a minute.";
+  if (e instanceof Anthropic.AuthenticationError) return "The assistant isn't configured correctly on the server.";
+  if (e instanceof Anthropic.APIError) return `The assistant hit an error (${e.status}). Try again.`;
+  return String((e as Error)?.message ?? e);
+}
+
+function json(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+}
+
+/** The person stopped the run (closed the connection). */
+class Stopped extends Error {}

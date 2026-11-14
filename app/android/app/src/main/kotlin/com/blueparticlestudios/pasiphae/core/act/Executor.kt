@@ -80,13 +80,19 @@ class Executor(private val svc: PasiphaeService) {
      * What Claude gets to see: the rendered screen, minus blocked apps, plus any
      * notes about this app that make the next step faster.
      */
-    private fun screenFor(snap: com.blueparticlestudios.pasiphae.core.screen.Snapshot): String {
+    private fun screenFor(
+        snap: com.blueparticlestudios.pasiphae.core.screen.Snapshot,
+        updateOf: com.blueparticlestudios.pasiphae.core.screen.Snapshot? = null,
+    ): String {
         val pkg = snap.pkg
         if (pkg != null && gate.level(pkg) == Trust.BLOCKED) {
             return "screen ${snap.id} · $pkg\n(Pasiphae is not allowed to see this app. Press home, or ask the user to do this part.)"
         }
-        val notes = pkg?.let { Core.memory.notes(it) }.orEmpty()
-        return if (notes.isEmpty()) snap.render() else snap.render() + "\nmemory($pkg): " + notes.joinToString(" | ")
+        // Notes only on arrival in an app, not on every update inside it.
+        val arrived = updateOf?.pkg != pkg
+        val body = snap.renderUpdate(updateOf)
+        val notes = if (arrived) pkg?.let { Core.memory.notes(it) }.orEmpty() else emptyList()
+        return if (notes.isEmpty()) body else body + "\nmemory($pkg): " + notes.joinToString(" | ")
     }
 
     /**
@@ -113,6 +119,7 @@ class Executor(private val svc: PasiphaeService) {
             ?: throw StepError("BAD_ARGS", "act needs \"steps\": [ {...}, ... ]")
         if (steps.isEmpty() || steps.size > MAX_STEPS) throw StepError("BAD_ARGS", "1 to $MAX_STEPS steps per batch")
         val observe = args.str("observe") ?: "final"
+        val seen = svc.reader.last // what Claude saw before this batch: updates are relative to it
         this.source = source
         typedInBatch.clear()
         overlay.show()
@@ -146,7 +153,7 @@ class Executor(private val svc: PasiphaeService) {
             stoppedAt?.let { put("stopped_at", it) }
             put("steps", JsonArray(results))
             if (snap != null) {
-                put("screen", screenFor(snap))
+                put("screen", screenFor(snap, if (observe == "full") null else seen))
                 put("snapshot", snap.id)
             }
         }
@@ -240,9 +247,18 @@ class Executor(private val svc: PasiphaeService) {
         "tap", "long_press" -> {
             val pkg = foregroundPkg()
             gate.requireCanAct(pkg)
-            val t = targets.resolve(arg)
+            val o = arg as? JsonObject
+            // {"tap": {"text": "About", "scroll": true}}: scroll the list until it's there, then tap.
+            val t = try {
+                targets.resolve(arg)
+            } catch (e: StepError) {
+                val text = o?.str("text")
+                if (e.code != "NOT_FOUND" || o?.bool("scroll") != true || text == null) throw e
+                scroll(JsonObject(mapOf("dir" to JsonPrimitive(o.str("dir") ?: "down"), "until" to JsonPrimitive(text))))
+                targets.resolve(arg)
+            }
             val sent = guardSend(t, pkg, step)
-            val how = click(t, long = op == "long_press")
+            val how = click(t, long = op == "long_press", forceTouch = o?.bool("touch") == true)
             if (sent != null && pkg != null) gate.recordSend(pkg, typedInBatch.remove(pkg))
             Effect(if (sent != null) "$how · send ($sent)" else how)
         }
@@ -313,7 +329,8 @@ class Executor(private val svc: PasiphaeService) {
      */
     private fun openApp(nameOrPkg: String, fresh: Boolean): Effect {
         val pkg = Apps.resolve(svc, nameOrPkg)
-        gate.requireVisible(pkg)
+        // Coming back to Pasiphae (to show the assistant's reply) is allowed; seeing it is not.
+        if (pkg != svc.packageName) gate.requireVisible(pkg)
         val intent = svc.packageManager.getLaunchIntentForPackage(pkg)
             ?: throw StepError("APP_NOT_FOUND", "$pkg has no launcher screen")
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -343,8 +360,9 @@ class Executor(private val svc: PasiphaeService) {
      * container by the reader, and clicking it acts on something else. That's
      * how a tap on the title "About phone" once opened the phone-name editor.
      */
-    private suspend fun click(t: Target, long: Boolean): String {
+    private suspend fun click(t: Target, long: Boolean, forceTouch: Boolean = false): String {
         if (t is Target.Point) {
+            overlay.ripple(t.x, t.y)
             val ok = gestures.tap(t.x, t.y, if (long) LONG_PRESS_MS else TAP_MS)
             if (!ok) throw StepError("GESTURE_FAILED", "The touch was cancelled")
             return "touch(${t.x.toInt()},${t.y.toInt()})"
@@ -354,19 +372,25 @@ class Executor(private val svc: PasiphaeService) {
             node.performAction(AccessibilityAction.ACTION_SHOW_ON_SCREEN.id)
             node.refresh()
         }
+        val b = t.bounds()
         val can = if (long) node.isLongClickable else node.isClickable
-        if (can) {
+        if (can && !forceTouch) {
             if (!node.isEnabled) throw StepError("DISABLED", "\"${t.label}\" is disabled")
             val action = if (long) AccessibilityNodeInfo.ACTION_LONG_CLICK else AccessibilityNodeInfo.ACTION_CLICK
+            if (!b.isEmpty) overlay.ripple(b.exactCenterX(), b.exactCenterY())
             if (node.performAction(action)) return "click"
-        } else if (!node.isEditable && !node.isCheckable) {
+        } else if (!can && !node.isEditable && !node.isCheckable && !forceTouch && !t.inList) {
+            // Plain text outside any list (a page title, a label): tapping it would
+            // hit whatever happens to be underneath. Refuse rather than guess.
             throw StepError(
                 "NOT_TAPPABLE",
-                "\"${t.label}\" is plain text, not a control. Tap the button/row itself, or use {\"xy\": [x, y]} if you're sure.",
+                "\"${t.label}\" is plain text, not a control. Tap the button/row itself, or add \"touch\": true to tap it like a finger.",
             )
         }
-        val b = t.bounds()
+        // A real finger tap on the element's own spot. Used for apps that draw list
+        // rows as plain text (Snapchat), exactly what a person would tap.
         if (b.isEmpty) throw StepError("NOT_VISIBLE", "\"${t.label}\" is not on screen")
+        overlay.ripple(b.exactCenterX(), b.exactCenterY())
         val ok = gestures.tap(b.exactCenterX(), b.exactCenterY(), if (long) LONG_PRESS_MS else TAP_MS)
         if (!ok) throw StepError("GESTURE_FAILED", "The touch on \"${t.label}\" was cancelled")
         return "touch"

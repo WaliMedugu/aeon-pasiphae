@@ -1,0 +1,317 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+
+import 'core_api.dart';
+
+/// The Pasiphae server everyone signs up on. Self-hosters pair with their own
+/// relay instead (pair link), and the app then runs without accounts.
+const defaultRelay = 'https://pasiphae-relay.pasiphae-relay.workers.dev';
+
+/// Where Google sign-in returns to (AndroidManifest has the intent filter;
+/// Supabase's Redirect URLs must list it).
+const loginCallback = 'pasiphae://login-callback';
+
+/// Public settings the server hands out at `/config`.
+class ServerConfig {
+  const ServerConfig({required this.relay, required this.hosted, this.supabaseUrl, this.supabaseKey, required this.mcpUrl, required this.assistant});
+
+  factory ServerConfig.fromJson(String relay, Map<String, dynamic> j) => ServerConfig(
+        relay: relay,
+        hosted: j['hosted'] == true,
+        supabaseUrl: j['supabase_url'] as String?,
+        supabaseKey: j['supabase_key'] as String?,
+        mcpUrl: '${j['mcp_url'] ?? '$relay/mcp'}',
+        assistant: j['assistant'] == true,
+      );
+
+  final String relay;
+
+  /// Accounts are on: sign in, and the phone joins your account.
+  final bool hosted;
+  final String? supabaseUrl;
+  final String? supabaseKey;
+
+  /// What you paste into Claude as a custom connector.
+  final String mcpUrl;
+
+  /// The built-in assistant is available.
+  final bool assistant;
+
+  Map<String, dynamic> toJson() => {
+        'hosted': hosted,
+        'supabase_url': supabaseUrl,
+        'supabase_key': supabaseKey,
+        'mcp_url': mcpUrl,
+        'assistant': assistant,
+      };
+}
+
+/// One chat line for the assistant.
+class ChatTurn {
+  const ChatTurn(this.role, this.text);
+  final String role; // 'user' | 'assistant'
+  final String text;
+
+  Map<String, String> toJson() => {'role': role, 'text': text};
+  static ChatTurn? fromJson(Object? o) {
+    if (o is! Map) return null;
+    final role = o['role'], text = o['text'];
+    return role is String && text is String ? ChatTurn(role, text) : null;
+  }
+}
+
+/// What the assistant stream says while it works.
+sealed class AssistantEvent {
+  const AssistantEvent();
+}
+
+class AssistantStep extends AssistantEvent {
+  const AssistantStep(this.text);
+  final String text;
+}
+
+class AssistantReply extends AssistantEvent {
+  const AssistantReply(this.text);
+  final String text;
+}
+
+class AssistantError extends AssistantEvent {
+  const AssistantError(this.message);
+  final String message;
+}
+
+class AssistantDone extends AssistantEvent {
+  const AssistantDone(this.used, this.limit);
+  final int used;
+  final int limit;
+}
+
+/// Sign-in, the server's settings, and the built-in assistant.
+class Account {
+  Account._();
+  static final instance = Account._();
+
+  SharedPreferences? _prefs;
+  ServerConfig? config;
+  bool _supabaseReady = false;
+  final _changes = StreamController<void>.broadcast();
+
+  /// Fires when sign-in state or server settings change.
+  Stream<void> get changes => _changes.stream;
+
+  String get relay => config?.relay ?? _prefs?.getString('relay') ?? defaultRelay;
+
+  /// Accounts are usable right now (server has them, and the client is set up).
+  bool get hosted => config?.hosted == true && _supabaseReady;
+
+  GoTrueClient? get _auth => _supabaseReady ? Supabase.instance.client.auth : null;
+  Session? get session => _auth?.currentSession;
+  bool get signedIn => session != null;
+  String? get email => session?.user.email;
+
+  bool get onboarded => _prefs?.getBool('onboarded') ?? false;
+  set onboarded(bool v) => _prefs?.setBool('onboarded', v);
+
+  /// Starts from the cached settings (works offline), then refreshes them.
+  Future<void> init() async {
+    _prefs = await SharedPreferences.getInstance();
+    final cached = _prefs!.getString('server_config');
+    if (cached != null) {
+      try {
+        config = ServerConfig.fromJson(relay, jsonDecode(cached) as Map<String, dynamic>);
+        await _startSupabase();
+      } catch (_) {
+        // Corrupt cache: the refresh below replaces it.
+      }
+    }
+    unawaited(refresh());
+  }
+
+  /// Fetches `/config`. Returns null when the server can't be reached.
+  Future<ServerConfig?> refresh() async {
+    final base = relay;
+    try {
+      final client = HttpClient()..connectionTimeout = const Duration(seconds: 8);
+      final req = await client.getUrl(Uri.parse('$base/config'));
+      final res = await req.close().timeout(const Duration(seconds: 10));
+      final body = await utf8.decodeStream(res);
+      client.close();
+      if (res.statusCode != 200) return null;
+      final fresh = ServerConfig.fromJson(base, jsonDecode(body) as Map<String, dynamic>);
+      config = fresh;
+      await _prefs?.setString('server_config', jsonEncode(fresh.toJson()));
+      await _startSupabase();
+      _changes.add(null);
+      return fresh;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _startSupabase() async {
+    final c = config;
+    if (_supabaseReady || c == null || !c.hosted || c.supabaseUrl == null || c.supabaseKey == null) return;
+    await Supabase.initialize(url: c.supabaseUrl!, publishableKey: c.supabaseKey!);
+    _supabaseReady = true;
+    Supabase.instance.client.auth.onAuthStateChange.listen((_) => _changes.add(null));
+    unawaited(_checkGoogle(c));
+  }
+
+  /// Google sign-in is offered only when the server has it switched on.
+  bool google = false;
+
+  Future<void> _checkGoogle(ServerConfig c) async {
+    try {
+      final client = HttpClient()..connectionTimeout = const Duration(seconds: 8);
+      final req = await client.getUrl(Uri.parse('${c.supabaseUrl}/auth/v1/settings'));
+      req.headers.set('apikey', c.supabaseKey!);
+      final res = await req.close();
+      final j = jsonDecode(await utf8.decodeStream(res)) as Map<String, dynamic>;
+      client.close();
+      google = (j['external'] as Map?)?['google'] == true;
+      _changes.add(null);
+    } catch (_) {
+      // Email codes still work.
+    }
+  }
+
+  /// Emails a sign-in code (creates the account on first use).
+  Future<void> sendCode(String email) => _auth!.signInWithOtp(email: email.trim(), shouldCreateUser: true);
+
+  Future<void> verifyCode(String email, String code) =>
+      _auth!.verifyOTP(type: OtpType.email, email: email.trim(), token: code.trim());
+
+  /// Opens Google in the browser; the session arrives through [loginCallback].
+  Future<void> signInWithGoogle() =>
+      _auth!.signInWithOAuth(OAuthProvider.google, redirectTo: loginCallback, authScreenLaunchMode: LaunchMode.externalApplication);
+
+  Future<void> signOut() async {
+    await _auth?.signOut();
+    _changes.add(null);
+  }
+
+  /// A token that's good for at least a minute.
+  Future<String?> _token() async {
+    final s = session;
+    if (s == null) return null;
+    final exp = s.expiresAt;
+    if (exp != null && DateTime.fromMillisecondsSinceEpoch(exp * 1000).isBefore(DateTime.now().add(const Duration(minutes: 1)))) {
+      final r = await _auth!.refreshSession();
+      return r.session?.accessToken;
+    }
+    return s.accessToken;
+  }
+
+  /// Links this phone to the signed-in account. Null on success.
+  Future<String?> linkPhone(CoreApi api) async {
+    final token = await _token();
+    if (token == null) return 'Sign in first.';
+    return api.pairAccount(relay, token);
+  }
+
+  /// Asks the built-in assistant. Streams its progress, then a reply or an error.
+  /// Cancelling the subscription closes the connection, which stops the run.
+  Stream<AssistantEvent> ask(List<ChatTurn> history) async* {
+    final token = await _token();
+    if (token == null) {
+      yield const AssistantError('Sign in to use the assistant.');
+      return;
+    }
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 10);
+    try {
+      final req = await client.postUrl(Uri.parse('$relay/assistant'));
+      req.headers
+        ..set(HttpHeaders.authorizationHeader, 'Bearer $token')
+        ..contentType = ContentType.json;
+      req.add(utf8.encode(jsonEncode({'messages': cleanHistory(history)})));
+      final res = await req.close();
+      if (res.statusCode != 200) {
+        final body = await utf8.decodeStream(res);
+        String message;
+        try {
+          message = '${(jsonDecode(body) as Map)['error']}';
+        } catch (_) {
+          message = 'The assistant isn’t available right now (${res.statusCode}).';
+        }
+        yield AssistantError(message);
+        return;
+      }
+      // Server-sent events: "event: x" + "data: {...}", blank line ends one.
+      String? event;
+      final data = StringBuffer();
+      await for (final line in res.transform(utf8.decoder).transform(const LineSplitter())) {
+        if (line.isEmpty) {
+          final e = parseEvent(event, data.toString());
+          if (e != null) yield e;
+          event = null;
+          data.clear();
+        } else if (line.startsWith('event:')) {
+          event = line.substring(6).trim();
+        } else if (line.startsWith('data:')) {
+          data.write(line.substring(5).trim());
+        } // ":" lines are keep-alive pings
+      }
+    } on SocketException {
+      yield const AssistantError('No connection. Check your internet and try again.');
+    } on HttpException {
+      yield const AssistantError('The connection dropped. Try again.');
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  /// Only real turns go to the model (not "Stopped." or error notes), with
+  /// back-to-back messages from you joined, so roles always alternate.
+  static List<Map<String, String>> cleanHistory(List<ChatTurn> history) {
+    final out = <ChatTurn>[];
+    for (final t in history) {
+      if (t.role != 'user' && t.role != 'assistant') continue;
+      if (out.isNotEmpty && out.last.role == t.role) {
+        out[out.length - 1] = ChatTurn(t.role, '${out.last.text}\n\n${t.text}');
+      } else {
+        out.add(t);
+      }
+    }
+    while (out.isNotEmpty && out.first.role != 'user') {
+      out.removeAt(0);
+    }
+    return [for (final t in out) t.toJson()];
+  }
+
+  static AssistantEvent? parseEvent(String? event, String data) {
+    if (event == null || data.isEmpty) return null;
+    final Map<String, dynamic> j;
+    try {
+      j = jsonDecode(data) as Map<String, dynamic>;
+    } catch (_) {
+      return null;
+    }
+    return switch (event) {
+      'step' => AssistantStep('${j['text'] ?? ''}'),
+      'reply' => AssistantReply('${j['text'] ?? ''}'),
+      'error' => AssistantError('${j['message'] ?? 'Something went wrong.'}'),
+      'done' => AssistantDone((j['used'] as num?)?.toInt() ?? 0, (j['limit'] as num?)?.toInt() ?? 0),
+      _ => null,
+    };
+  }
+
+  /// The conversation survives restarts (kept on this phone only).
+  List<ChatTurn> loadChat() {
+    final raw = _prefs?.getString('chat');
+    if (raw == null) return [];
+    try {
+      return [for (final o in jsonDecode(raw) as List) ?ChatTurn.fromJson(o)];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  void saveChat(List<ChatTurn> chat) {
+    final keep = chat.length > 40 ? chat.sublist(chat.length - 40) : chat;
+    _prefs?.setString('chat', jsonEncode([for (final t in keep) t.toJson()]));
+  }
+}

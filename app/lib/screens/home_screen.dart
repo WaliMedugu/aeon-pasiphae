@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../account.dart';
 import '../core_api.dart';
 import '../ui/orb.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
+import 'onboarding.dart';
 import 'pair_sheet.dart';
 
 /// The moon, the state in plain words, one-tap Pause, what Claude just did,
@@ -95,7 +97,7 @@ class _StateView {
     if (s.relayState == RelayState.connecting) return _StateView(OrbState.offline, 'Connecting', 'Reaching ${s.relayHost}…');
     if (s.paired) return _StateView(OrbState.offline, 'Out of range', s.relayError ?? 'Can’t reach your relay. Retrying by itself.');
     if (s.devLink) return const _StateView(OrbState.ready, 'USB only', 'Claude Code on your computer can use this phone. Pair a relay to use it from anywhere.');
-    return const _StateView(OrbState.offline, 'Not paired', 'Pair with your relay to use Pasiphae from Claude, anywhere.');
+    return const _StateView(OrbState.offline, 'Not linked', 'Sign in to use Pasiphae from anywhere: here, or from Claude.');
   }
 }
 
@@ -325,12 +327,19 @@ class _Checklist extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final s = status;
+    final hosted = Account.instance.config?.hosted == true;
     final items = <_Step>[
       _Step(s.serviceOn, Icons.visibility_rounded, 'Wake Pasiphae', 'Accessibility › Installed apps › Pasiphae › On. This is how it sees and taps.', 'Open', api.openAccessibilitySettings),
-      _Step(s.paired, Icons.link_rounded, 'Pair with your relay', 'Your private bridge to Claude. `npm run setup` prints a link.', 'Pair', () async {
-        await showPairSheet(context, api);
-        onChanged();
-      }),
+      if (hosted)
+        _Step(s.paired, Icons.person_rounded, 'Sign in', 'Links this phone to your Pasiphae account. Free, no password.', 'Sign in', () async {
+          await showOnboarding(context, api, start: OnboardingStep.account);
+          onChanged();
+        })
+      else
+        _Step(s.paired, Icons.link_rounded, 'Pair with your relay', 'Your private bridge to Claude. `npm run setup` prints a link.', 'Pair', () async {
+          await showPairSheet(context, api);
+          onChanged();
+        }),
       _Step(s.notificationPermission && s.notificationsAllowed, Icons.notifications_rounded, 'Allow notifications', 'For the Pause button and approval requests.', 'Allow',
           s.notificationPermission ? api.openAppSettings : api.requestNotificationPermission),
       _Step(s.batteryExempt, Icons.bolt_rounded, 'Stay reachable', 'Keeps the link alive with the screen off. On Samsung also set Battery to Unrestricted.', 'Allow', api.requestBatteryExemption),

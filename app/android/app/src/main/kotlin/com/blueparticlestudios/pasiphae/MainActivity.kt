@@ -35,6 +35,10 @@ import kotlinx.serialization.json.longOrNull
  * works without this screen; Flutter only shows and changes settings.
  */
 class MainActivity : FlutterActivity() {
+    private companion object {
+        const val REPLY_ID = 31
+    }
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     /** From a pasiphae://pair link. Never auto-applied: the user confirms it in the app. */
@@ -103,6 +107,12 @@ class MainActivity : FlutterActivity() {
                 scope.launch { result.success(Pairing.pair(url, token)) }
             }
             "unpair" -> { Pairing.unpair(); result.success(null) }
+            "pairAccount" -> {
+                val url = call.argument<String>("url").orEmpty()
+                val token = call.argument<String>("token").orEmpty()
+                scope.launch { result.success(Pairing.pairWithAccount(url, token)) }
+            }
+            "notifyReply" -> { notifyReply(call.argument<String>("text").orEmpty()); result.success(null) }
             "setPaused" -> { Core.setPaused(call.argument<Boolean>("paused") == true); result.success(null) }
             "setDevLink" -> {
                 Core.config.devLinkEnabled = call.argument<Boolean>("enabled") == true
@@ -194,6 +204,33 @@ class MainActivity : FlutterActivity() {
             "android" to Build.VERSION.RELEASE,
             "sdk" to Build.VERSION.SDK_INT,
         )
+    }
+
+    /** The assistant finished while you were in another app: tell you, tap to read it. */
+    private fun notifyReply(text: String) {
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(
+            android.app.NotificationChannel("assistant", "Assistant replies", NotificationManager.IMPORTANCE_HIGH).apply {
+                description = "When the Pasiphae Assistant finishes something you asked."
+            },
+        )
+        val open = android.app.PendingIntent.getActivity(
+            this, 3, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            android.app.PendingIntent.FLAG_IMMUTABLE,
+        )
+        val n = android.app.Notification.Builder(this, "assistant")
+            .setSmallIcon(R.drawable.ic_stat_pasiphae)
+            .setContentTitle("Pasiphae")
+            .setContentText(text)
+            .setStyle(android.app.Notification.BigTextStyle().bigText(text))
+            .setContentIntent(open)
+            .setAutoCancel(true)
+            .build()
+        try {
+            nm.notify(REPLY_ID, n)
+        } catch (e: SecurityException) {
+            // No notification permission: the reply is still in the app.
+        }
     }
 
     private fun notificationAccessGranted(): Boolean {

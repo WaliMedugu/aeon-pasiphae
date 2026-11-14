@@ -26,6 +26,11 @@ class Config(context: Context) {
         get() = prefs.getString("relay_url", null)
         set(v) = prefs.edit().putString("relay_url", v).apply()
 
+    /** The account this phone is paired to ("owner" when self-hosted). Routes the phone's line to its hub. */
+    var userId: String?
+        get() = prefs.getString("user_id", null)
+        set(v) = prefs.edit().putString("user_id", v).apply()
+
     var paused: Boolean
         get() = prefs.getBoolean("paused", false)
         set(v) = prefs.edit().putBoolean("paused", v).apply()

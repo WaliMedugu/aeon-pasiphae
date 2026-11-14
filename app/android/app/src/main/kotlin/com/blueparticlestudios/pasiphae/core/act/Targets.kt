@@ -17,7 +17,7 @@ import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonPrimitive
 
 sealed interface Target {
-    class Node(val node: AccessibilityNodeInfo, val label: String) : Target {
+    class Node(val node: AccessibilityNodeInfo, val label: String, val inList: Boolean = false) : Target {
         fun bounds(): Rect = Rect().also { node.getBoundsInScreen(it) }
     }
     class Point(val x: Float, val y: Float) : Target
@@ -73,7 +73,7 @@ class Targets(private val svc: PasiphaeService) {
         val snap = svc.reader.last ?: throw StepError("NO_SCREEN", "No screen seen yet. Observe first, or target by text.")
         val el = snap.byRef(ref) ?: throw StepError("BAD_REF", "No [$ref] on screen ${snap.id} (it has ${snap.elements.size} elements).")
         val unchanged = svc.settle.lastChangeAt <= snap.takenAt
-        if (unchanged && el.node.refresh() && el.node.isVisibleToUser) return Target.Node(el.node, el.label)
+        if (unchanged && el.node.refresh() && el.node.isVisibleToUser) return Target.Node(el.node, el.label, el.inList)
 
         // Live screens (comment feeds, chats) re-layout constantly; give the element
         // a few short chances to be found again before calling it gone.
@@ -82,7 +82,7 @@ class Targets(private val svc: PasiphaeService) {
             val match = fresh.elements.firstOrNull { it.fingerprint == el.fingerprint }
                 ?: fresh.elements.filter { el.label.isNotEmpty() && it.role == el.role && it.label == el.label }.singleOrNull()
                 ?: fresh.elements.filter { el.viewId != null && it.role == el.role && it.viewId == el.viewId }.singleOrNull()
-            if (match != null) return Target.Node(match.node, match.label)
+            if (match != null) return Target.Node(match.node, match.label, match.inList)
             if (attempt < REFIND_TRIES - 1) Thread.sleep(REFIND_GAP_MS)
         }
         throw StepError("STALE_REF", "[$ref] ${el.role} \"${el.label}\" is no longer on screen. Target it by text, or observe again.")
@@ -104,13 +104,15 @@ class Targets(private val svc: PasiphaeService) {
             exactHits.isNotEmpty() -> exactHits
             else -> containsHits
         }
-        return Target.Node(choose(pool, nth, "\"$text\"").node, text)
+        val hit = choose(pool, nth, "\"$text\"")
+        return Target.Node(hit.node, text, hit.inList)
     }
 
     private fun byId(id: String, nth: Int?): Target.Node {
         val snap = svc.reader.snapshot(remember = false)
         val pool = snap.elements.filter { it.viewId == id }
-        return Target.Node(choose(pool, nth, "id=$id").node, id)
+        val hit = choose(pool, nth, "id=$id")
+        return Target.Node(hit.node, id, hit.inList)
     }
 
     private fun choose(pool: List<Element>, nth: Int?, what: String): Element {

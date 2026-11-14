@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:pasiphae/account.dart';
 import 'package:pasiphae/core_api.dart';
 import 'package:pasiphae/main.dart';
 
@@ -111,5 +112,33 @@ void main() {
     expect(e?.error, 'NEEDS_APPROVAL');
     expect(e?.detail, 'hi');
     expect(AuditEntry.tryParse('not json'), isNull);
+  });
+
+  test('assistant history drops notes and keeps turns alternating', () {
+    final h = Account.cleanHistory(const [
+      ChatTurn('assistant', 'left over'),
+      ChatTurn('user', 'a'),
+      ChatTurn('error', 'Stopped.'),
+      ChatTurn('user', 'b'),
+      ChatTurn('assistant', 'ok'),
+      ChatTurn('user', 'c'),
+    ]);
+    expect(h.map((m) => m['role']).toList(), ['user', 'assistant', 'user']);
+    expect(h.first['text'], 'a' + String.fromCharCode(10) * 2 + 'b');
+  });
+
+  test('assistant stream events parse', () {
+    expect(Account.parseEvent('step', '{"text":"Opening WhatsApp"}'), isA<AssistantStep>());
+    final done = Account.parseEvent('done', '{"used":3,"limit":40}') as AssistantDone;
+    expect((done.used, done.limit), (3, 40));
+    expect(Account.parseEvent('reply', 'not json'), isNull);
+    expect(Account.parseEvent(null, '{}'), isNull);
+  });
+
+  testWidgets('ask tab on a private relay points to your Claude', (tester) async {
+    await pumpWith(tester, base);
+    await tester.tap(find.text('Ask'));
+    await tester.pumpAndSettle();
+    expect(find.text('Use your Claude app'), findsOneWidget);
   });
 }

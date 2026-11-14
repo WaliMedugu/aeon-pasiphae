@@ -8,7 +8,7 @@
 
   // OAuth grants, clients and tokens (managed by @cloudflare/workers-oauth-provider).
   // `npm run setup` creates the namespace and writes its id here on first deploy.
-  "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "00000000000000000000000000000000" }],
+  "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "7bae0054d3ad47c6bfb5830e86d45474" }],
 
   // One PhoneHub per owner: holds the phone's WebSocket, routes tool calls, keeps approvals.
   "durable_objects": { "bindings": [{ "name": "PHONE_HUB", "class_name": "PhoneHub" }] },

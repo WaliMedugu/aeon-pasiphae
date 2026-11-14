@@ -1,8 +1,11 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
+import '../account.dart';
 import '../core_api.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
+import 'onboarding.dart';
 import 'pair_sheet.dart';
 
 /// Relay, connected Claude apps, what Claude knows about you, USB control.
@@ -80,6 +83,71 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
+  Future<void> _signOut() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('Sign out?'),
+        content: const Text('This phone is unlinked from your account. Claude and the assistant can’t use it until you sign in again.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
+          TextButton(onPressed: () => Navigator.pop(c, true), child: const Text('Sign out', style: TextStyle(color: Orbit.rose))),
+        ],
+      ),
+    );
+    if (ok == true) {
+      await widget.api.unpair();
+      await Account.instance.signOut();
+      widget.onChanged();
+    }
+  }
+
+  List<Widget> _account() {
+    final acct = Account.instance;
+    final mcp = acct.config?.mcpUrl ?? '';
+    return [
+      const SectionLabel('Account'),
+      GlassCard(
+        padding: const EdgeInsets.fromLTRB(16, 6, 12, 6),
+        child: Column(
+          children: [
+            OrbitRow(
+              icon: acct.signedIn ? Icons.person_rounded : Icons.person_off_rounded,
+              iconColor: acct.signedIn ? Orbit.mint : Orbit.inkFaint,
+              title: acct.email ?? (acct.signedIn ? 'Signed in' : 'Not signed in'),
+              subtitle: acct.signedIn ? 'Free beta' : 'Sign in to link this phone',
+              trailing: acct.signedIn
+                  ? TextButton(onPressed: _signOut, child: const Text('Sign out', style: TextStyle(color: Orbit.rose)))
+                  : TextButton(
+                      onPressed: () async {
+                        await showOnboarding(context, widget.api, start: OnboardingStep.account);
+                        widget.onChanged();
+                      },
+                      child: const Text('Sign in'),
+                    ),
+            ),
+            if (mcp.isNotEmpty) ...[
+              const Divider(),
+              OrbitRow(
+                icon: Icons.hub_rounded,
+                title: 'Use with your own Claude',
+                subtitle: 'Settings › Connectors › Add custom connector: $mcp',
+                trailing: IconButton(
+                  tooltip: 'Copy connector URL',
+                  icon: const Icon(Icons.copy_rounded, size: 20, color: Orbit.violet),
+                  onPressed: () {
+                    Clipboard.setData(ClipboardData(text: mcp));
+                    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Copied. Paste it in Claude.')));
+                  },
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    ];
+  }
+
   @override
   Widget build(BuildContext context) {
     final s = widget.status;
@@ -92,7 +160,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
         const ScreenTitle('Settings'),
 
         // ── relay ──
-        const SectionLabel('Relay'),
+        if (Account.instance.hosted) ..._account(),
+        SectionLabel(Account.instance.hosted ? 'Connection' : 'Relay'),
         GlassCard(
           padding: const EdgeInsets.fromLTRB(16, 6, 12, 6),
           child: Column(

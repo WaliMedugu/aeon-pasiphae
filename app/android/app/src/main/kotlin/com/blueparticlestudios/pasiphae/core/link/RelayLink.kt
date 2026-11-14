@@ -109,7 +109,8 @@ class RelayLink(private val context: Context, private val dispatcher: Dispatcher
     private fun connect() {
         val base = Core.config.relayUrl ?: run { state = State.UNPAIRED; return }
         state = State.CONNECTING
-        val wsUrl = base.trimEnd('/').replaceFirst("https://", "wss://").replaceFirst("http://", "ws://") + "/phone"
+        val uid = Core.config.userId?.let { "?uid=" + java.net.URLEncoder.encode(it, "UTF-8") } ?: ""
+        val wsUrl = base.trimEnd('/').replaceFirst("https://", "wss://").replaceFirst("http://", "ws://") + "/phone" + uid
         socket = http.newWebSocket(Request.Builder().url(wsUrl).build(), Listener())
     }
 
@@ -149,10 +150,12 @@ class RelayLink(private val context: Context, private val dispatcher: Dispatcher
                     val host = msg.str("redirect_host") ?: ""
                     if (Core.approvals.get(id) != null) return
                     val created = (msg["created_at"] as? JsonPrimitive)?.content?.toLongOrNull()
+                    val code = msg.str("code")
                     Core.approvals.request(
                         kind = Approvals.Kind.SIGN_IN,
                         title = "Allow $client to use this phone?",
-                        detail = "$client ($host) wants to see your screen and act on your phone through Pasiphae. " +
+                        detail = (if (code != null) "Number on the sign-in page: $code. Only approve if it matches.\n\n" else "") +
+                            "$client ($host) wants to see your screen and act on your phone through Pasiphae. " +
                             "Only approve if you just started connecting it.",
                         id = id,
                         createdAt = created ?: System.currentTimeMillis(),

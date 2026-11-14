@@ -4,17 +4,40 @@ import type { PhoneHub } from "./hub";
 export interface Env {
   OAUTH_KV: KVNamespace;
   PHONE_HUB: DurableObjectNamespace<PhoneHub>;
-  /** Secret that authorizes pairing a phone. Set by `npm run setup`; `.dev.vars` locally. */
-  PAIRING_TOKEN: string;
   /** Injected by OAuthProvider into handlers it calls. */
   OAUTH_PROVIDER: OAuthHelpers;
+
+  // ── Hosted (multi-user) mode: set these and anyone can sign up ──
+  /** e.g. https://abcd.supabase.co */
+  SUPABASE_URL?: string;
+  /** Publishable (anon) key: safe to expose, the app needs it too. */
+  SUPABASE_PUBLISHABLE_KEY?: string;
+
+  // ── Built-in Pasiphae Assistant ──
+  /** Secret. Enables the in-app assistant (Claude API, billed to Pasiphae). */
+  ANTHROPIC_API_KEY?: string;
+  ASSISTANT_MODEL?: string;
+  /** low (default, fastest) / medium / high. */
+  ASSISTANT_EFFORT?: string;
+  /** Free-beta cap on assistant requests per user per day. */
+  ASSISTANT_DAILY_LIMIT?: string;
+
+  // ── Self-hosted single-owner mode (no accounts) ──
+  /** Secret that authorizes pairing a phone. Set by `npm run setup`; `.dev.vars` locally. */
+  PAIRING_TOKEN?: string;
 }
 
-/** Single-owner relay: every grant and the phone belong to this user id. */
+/** Single-owner mode: every grant and the phone belong to this id. */
 export const OWNER = "owner";
 
-export function hub(env: Env) {
-  return env.PHONE_HUB.get(env.PHONE_HUB.idFromName(OWNER));
+/** Hosted mode = accounts enabled (Supabase configured). */
+export function isHosted(env: Env): boolean {
+  return !!(env.SUPABASE_URL && env.SUPABASE_PUBLISHABLE_KEY);
+}
+
+/** Each user's phone lives in its own PhoneHub, fully isolated from everyone else's. */
+export function hub(env: Env, userId: string = OWNER) {
+  return env.PHONE_HUB.get(env.PHONE_HUB.idFromName(userId));
 }
 
 /** Where Claude clients may be sent back to after sign-in. Everything else is refused. */

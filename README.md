@@ -60,6 +60,33 @@ Then just ask: *"On my phone, check WhatsApp for chats I haven't replied to and 
 
 ---
 
+## Hosted mode: accounts and the built-in assistant
+
+The same relay can serve many people. Set two public values and it switches from
+"one owner, pairing token" to "anyone can sign up":
+
+| Setting | What it does |
+|---|---|
+| `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY` (vars) | Accounts on. People sign in in the app with an emailed code or Google; the phone joins their account. |
+| `ANTHROPIC_API_KEY` (secret) | Turns on **Ask**, the built-in assistant, for people without their own Claude. |
+| `ASSISTANT_MODEL` / `ASSISTANT_EFFORT` / `ASSISTANT_DAILY_LIMIT` | Defaults: `claude-sonnet-5-5`, `low`, `40` requests per person per day. |
+
+Set the API key yourself: `npx wrangler secret put ANTHROPIC_API_KEY` (it never goes in a file).
+
+In Supabase: Authentication › Email › put `{{ .Token }}` in the Magic Link template
+(so the email carries a code), add `pasiphae://login-callback` to Redirect URLs, and,
+for Google, enable the Google provider with a Google Cloud OAuth client.
+
+What changes for people:
+
+- **Setup is one flow in the app:** Welcome › Sign in › three permission taps › choose the brain. No relay, no tokens, no links.
+- **Their own Claude:** paste `https://<relay>/mcp` as a custom connector. The sign-in page asks for their email, shows a
+  2-digit number, and their phone asks them to approve only if the numbers match.
+- **Ask tab:** type what you want; the assistant uses the same phone tools Claude gets over MCP and streams each step.
+  Stop closes the connection and the run ends before its next action. Replies arrive as a notification if you left the app.
+
+The app reads `/config` from the relay to learn which of these are on; without them it behaves exactly as before.
+
 ## Your controls (all on the phone)
 
 | | |

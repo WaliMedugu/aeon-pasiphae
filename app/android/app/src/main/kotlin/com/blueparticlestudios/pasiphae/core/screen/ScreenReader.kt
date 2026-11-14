@@ -39,7 +39,7 @@ class ScreenReader(private val svc: PasiphaeService) {
         roots.windows.forEachIndexed { wi, w ->
             walk(roots.nodes[wi], Walk(w.pkg, wi, out, budget), depth = 0, anchor = w.pkg, merge = null)
         }
-        val elements = out.mapIndexed { i, b -> b.freeze(ref = i + 1) }
+        val elements = assignRefs(out.map { it.freeze(ref = 0) }, if (remember) last else null, roots.activePkg)
         val id = Integer.toHexString(elements.joinToString("\n") { it.fingerprint + it.flags + it.value }.hashCode())
             .padStart(8, '0').takeLast(6)
         val hidden = roots.windows.isEmpty()
@@ -58,6 +58,28 @@ class ScreenReader(private val svc: PasiphaeService) {
         )
         if (remember) last = snap
         return snap
+    }
+
+    /**
+     * Stable ref numbers: an element Claude already saw keeps its number on the
+     * next screen of the same app, so after an action Claude only needs the lines
+     * that changed (see Snapshot.renderUpdate). New elements get fresh numbers.
+     */
+    private fun assignRefs(fresh: List<Element>, prev: Snapshot?, pkg: String?): List<Element> {
+        if (prev == null || prev.pkg != pkg || prev.elements.isEmpty()) return fresh.mapIndexed { i, e -> e.withRef(i + 1) }
+        val previous = HashMap<String, Int>(prev.elements.size * 2)
+        for (e in prev.elements) previous.putIfAbsent(e.fingerprint, e.ref)
+        val used = HashSet<Int>()
+        val refs = IntArray(fresh.size)
+        fresh.forEachIndexed { i, e ->
+            val r = previous[e.fingerprint]
+            if (r != null && used.add(r)) refs[i] = r
+        }
+        var next = (prev.elements.maxOf { it.ref }).coerceAtLeast(fresh.size) + 1
+        return fresh.mapIndexed { i, e ->
+            val r = if (refs[i] != 0) refs[i] else next++
+            e.withRef(r)
+        }
     }
 
     /**
@@ -171,6 +193,7 @@ class ScreenReader(private val svc: PasiphaeService) {
         val pkg: String,
         val window: Int,
         val node: AccessibilityNodeInfo,
+        val inList: Boolean,
     ) {
         val merged = ArrayList<String>(4)
 
@@ -202,11 +225,11 @@ class ScreenReader(private val svc: PasiphaeService) {
                 if (label.isEmpty() && f.viewId != null) add("id=${f.viewId}")
             }
             val fingerprint = "$pkg|$role|${f.viewId}|${norm48(label)}|$anchor"
-            return Element(ref, role, label, value, flags, depth, bounds, f.viewId, fingerprint, window, node)
+            return Element(ref, role, label, value, flags, depth, bounds, f.viewId, fingerprint, window, node, inList)
         }
     }
 
-    private fun walk(node: AccessibilityNodeInfo, w: Walk, depth: Int, anchor: String, merge: Building?) {
+    private fun walk(node: AccessibilityNodeInfo, w: Walk, depth: Int, anchor: String, merge: Building?, inList: Boolean = false) {
         if (--w.budget[0] < 0) return
         val f = facts(node, w.rect)
         if (!f.visible) return
@@ -221,15 +244,15 @@ class ScreenReader(private val svc: PasiphaeService) {
         }
 
         if (shown) {
-            val b = Building(f, roleOf(f), depth, Rect(w.rect), myAnchor, w.pkg, w.window, node)
+            val b = Building(f, roleOf(f), depth, Rect(w.rect), myAnchor, w.pkg, w.window, node, inList)
             w.out += b
             // A clickable *row* swallows its children's text. A list doesn't, and
             // neither does a big clickable panel: its contents stay separate lines.
             val childMerge = if (f.isActionable && !f.scrollable && f.screenFraction < ROW_MAX_FRACTION) b else null
-            forEachChild(node) { i, c -> walk(c, w, depth + 1, "$myAnchor/$i", childMerge) }
+            forEachChild(node) { i, c -> walk(c, w, depth + 1, "$myAnchor/$i", childMerge, inList || f.scrollable) }
         } else {
             merge?.absorb(f)
-            forEachChild(node) { i, c -> walk(c, w, depth, "$myAnchor/$i", merge) }
+            forEachChild(node) { i, c -> walk(c, w, depth, "$myAnchor/$i", merge, inList || f.scrollable) }
         }
     }
 
@@ -240,13 +263,13 @@ class ScreenReader(private val svc: PasiphaeService) {
     private fun facts(n: AccessibilityNodeInfo, r: Rect): NodeFacts {
         n.getBoundsInScreen(r)
         val showingHint = n.isShowingHintText
-        val raw = n.text?.toString()?.trim().orEmpty()
+        val raw = meaningful(n.text?.toString()).orEmpty()
         val hint = n.hintText?.toString()?.trim()?.ifEmpty { null } ?: raw.takeIf { showingHint && it.isNotEmpty() }
         @Suppress("DEPRECATION")
         return NodeFacts(
             className = n.className?.toString()?.substringAfterLast('.').orEmpty(),
             text = if (showingHint) null else raw.ifEmpty { null },
-            desc = n.contentDescription?.toString()?.trim()?.ifEmpty { null },
+            desc = meaningful(n.contentDescription?.toString()),
             hint = hint,
             viewId = n.viewIdResourceName?.substringAfter(":id/"),
             clickable = n.isClickable,
@@ -276,6 +299,22 @@ class ScreenReader(private val svc: PasiphaeService) {
         const val ROW_MAX_FRACTION = 0.25f
         const val MAX_LABEL = 160
         const val MAX_VALUE = 300
+
+        private val INVISIBLE = Regex("[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]")
+        private val RESOURCE_NUMBER = Regex("^@?[0-9]{6,}$")
+        private val INTERNAL_NAME = Regex("^[a-z][a-z0-9]*(_[a-z0-9]+)+$")
+
+        /**
+         * Text worth Claude's tokens. Drops what apps leak by accident: raw resource
+         * numbers ("2131232931", "@2131823438"), internal view names
+         * ("avatar_container", "feed_snap_smart_cta_button") and invisible
+         * direction marks. Seen in Snapchat and TikTok.
+         */
+        fun meaningful(s: String?): String? {
+            val t = s?.replace(INVISIBLE, "")?.trim()?.ifEmpty { null } ?: return null
+            if (RESOURCE_NUMBER.matches(t) || INTERNAL_NAME.matches(t)) return null
+            return t
+        }
 
         fun roleOf(f: NodeFacts): String {
             val c = f.className

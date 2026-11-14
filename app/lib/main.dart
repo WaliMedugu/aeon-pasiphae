@@ -3,10 +3,13 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'account.dart';
 import 'core_api.dart';
 import 'screens/activity_screen.dart';
 import 'screens/apps_screen.dart';
+import 'screens/assistant_screen.dart';
 import 'screens/home_screen.dart';
+import 'screens/onboarding.dart';
 import 'screens/pair_sheet.dart';
 import 'screens/settings_screen.dart';
 import 'ui/theme.dart';
@@ -14,15 +17,18 @@ import 'ui/widgets.dart';
 
 /// Pasiphae's control panel. The phone-control core is native Kotlin and keeps
 /// working when this UI isn't running; this app only shows and changes its state.
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await Account.instance.init();
   SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
-  SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(
-    statusBarColor: Colors.transparent,
-    systemNavigationBarColor: Colors.transparent,
-    statusBarIconBrightness: Brightness.light,
-    systemNavigationBarIconBrightness: Brightness.light,
-  ));
+  SystemChrome.setSystemUIOverlayStyle(
+    const SystemUiOverlayStyle(
+      statusBarColor: Colors.transparent,
+      systemNavigationBarColor: Colors.transparent,
+      statusBarIconBrightness: Brightness.light,
+      systemNavigationBarIconBrightness: Brightness.light,
+    ),
+  );
   runApp(const PasiphaeApp());
 }
 
@@ -59,20 +65,29 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
   List<AuditEntry> _recent = const [];
   Timer? _poll;
   bool _pairSheetOpen = false;
+  bool _onboardingChecked = false;
+  StreamSubscription<void>? _accountSub;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _refresh();
-    _poll = Timer.periodic(const Duration(milliseconds: 1500), (_) => _refresh());
+    _poll = Timer.periodic(
+      const Duration(milliseconds: 1500),
+      (_) => _refresh(),
+    );
     WidgetsBinding.instance.addPostFrameCallback((_) => _checkPairLink());
+    _accountSub = Account.instance.changes.listen((_) {
+      if (mounted) setState(() {});
+    });
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _poll?.cancel();
+    _accountSub?.cancel();
     super.dispose();
   }
 
@@ -93,16 +108,26 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
           _status = s;
           _recent = recent;
         });
+        _maybeOnboard(s);
       }
     } catch (_) {
       // Native side not ready yet; the next tick retries.
     }
   }
 
+  /// First run on an unlinked phone: walk through sign-in and setup once.
+  void _maybeOnboard(CoreStatus s) {
+    if (_onboardingChecked) return;
+    _onboardingChecked = true;
+    if (Account.instance.onboarded || s.paired || _pairSheetOpen) return;
+    showOnboarding(context, widget.api).then((_) => _refresh());
+  }
+
   /// Opened from a pasiphae://pair link: confirm before pairing. A link alone
   /// must never be able to hand your phone to someone else's relay.
   Future<void> _checkPairLink() async {
-    if (_pairSheetOpen) return; // a second link while one is showing must not stack sheets
+    // A second link while one is showing must not stack sheets.
+    if (_pairSheetOpen) return;
     final link = await widget.api.pendingPairLink();
     if (link == null || !mounted) return;
     _pairSheetOpen = true;
@@ -117,8 +142,18 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final s = _status;
+    // The nav floats over content; it steps aside while the keyboard is up.
+    final keyboard = MediaQuery.viewInsetsOf(context).bottom > 0;
+    final navSpace = keyboard ? 0.0 : 82 + MediaQuery.paddingOf(context).bottom;
     final pages = [
-      HomeScreen(api: widget.api, status: s, recent: _recent, onChanged: _refresh, onOpenActivity: () => setState(() => _tab = 2)),
+      HomeScreen(
+        api: widget.api,
+        status: s,
+        recent: _recent,
+        onChanged: _refresh,
+        onOpenActivity: () => setState(() => _tab = 3),
+      ),
+      AssistantScreen(api: widget.api, status: s, bottomSpace: navSpace),
       AppsScreen(api: widget.api, status: s, onChanged: _refresh),
       ActivityScreen(api: widget.api),
       SettingsScreen(api: widget.api, status: s, onChanged: _refresh),
@@ -133,25 +168,38 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
             switchInCurve: Curves.easeOutCubic,
             transitionBuilder: (child, anim) => FadeTransition(
               opacity: anim,
-              child: SlideTransition(position: Tween(begin: const Offset(0, 0.015), end: Offset.zero).animate(anim), child: child),
+              child: SlideTransition(
+                position: Tween(
+                  begin: const Offset(0, 0.015),
+                  end: Offset.zero,
+                ).animate(anim),
+                child: child,
+              ),
             ),
             child: KeyedSubtree(key: ValueKey(_tab), child: pages[_tab]),
           ),
         ),
       ),
-      bottomNavigationBar: SafeArea(
-        top: false,
-        child: OrbitNav(
-          index: _tab,
-          onSelect: (i) => setState(() => _tab = i),
-          items: [
-            (Icons.brightness_3_rounded, 'Home', s?.pendingApprovals ?? 0),
-            (Icons.grid_view_rounded, 'Apps', 0),
-            (Icons.timeline_rounded, 'Activity', 0),
-            (Icons.tune_rounded, 'Settings', 0),
-          ],
-        ),
-      ),
+      bottomNavigationBar: keyboard
+          ? null
+          : SafeArea(
+              top: false,
+              child: OrbitNav(
+                index: _tab,
+                onSelect: (i) => setState(() => _tab = i),
+                items: [
+                  (
+                    Icons.brightness_3_rounded,
+                    'Home',
+                    s?.pendingApprovals ?? 0,
+                  ),
+                  (Icons.auto_awesome_rounded, 'Ask', 0),
+                  (Icons.grid_view_rounded, 'Apps', 0),
+                  (Icons.timeline_rounded, 'Activity', 0),
+                  (Icons.tune_rounded, 'Settings', 0),
+                ],
+              ),
+            ),
     );
   }
 }

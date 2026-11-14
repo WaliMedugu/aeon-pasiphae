@@ -61,11 +61,45 @@ object Pairing {
             return@withContext "Couldn't reach the relay: ${e.message}"
         }
         Core.config.relayUrl = url
+        Core.config.userId = "owner"
+        Core.link?.restart()
+        null
+    }
+
+    /**
+     * Hosted mode: pair with the signed-in Pasiphae account. The app hands over its
+     * session token once; the relay links this phone's Keystore key to the account.
+     * @return null on success, or what went wrong.
+     */
+    suspend fun pairWithAccount(relayUrl: String, accessToken: String): String? = withContext(Dispatchers.IO) {
+        val url = normalize(relayUrl)
+        DeviceKey.reset()
+        val body = JSONObject()
+            .put("public_key", DeviceKey.publicKeyB64())
+            .put("name", RelayLink.deviceName())
+            .toString()
+            .toRequestBody("application/json".toMediaType())
+        val http = OkHttpClient.Builder().callTimeout(20, TimeUnit.SECONDS).build()
+        val userId = try {
+            http.newCall(
+                Request.Builder().url("$url/device/pair").header("Authorization", "Bearer $accessToken").post(body).build(),
+            ).execute().use { res ->
+                val text = res.body?.string().orEmpty()
+                val json = try { JSONObject(text) } catch (e: Exception) { JSONObject() }
+                if (!res.isSuccessful) return@withContext json.optString("error", "Couldn't link this phone (${res.code})")
+                json.optString("user_id").ifEmpty { return@withContext "The server didn't confirm the account." }
+            }
+        } catch (e: Exception) {
+            return@withContext "Couldn't reach Pasiphae: ${e.message}"
+        }
+        Core.config.relayUrl = url
+        Core.config.userId = userId
         Core.link?.restart()
         null
     }
 
     fun unpair() {
+        Core.config.userId = null
         Core.config.relayUrl = null
         Core.link?.stop()
         DeviceKey.reset()

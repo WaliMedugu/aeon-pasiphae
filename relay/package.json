@@ -11,6 +11,7 @@
     "e2e": "node scripts/e2e.mjs"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.8.0",
     "@cloudflare/workers-oauth-provider": "^1.2.4"
   },
   "devDependencies": {

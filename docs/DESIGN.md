@@ -506,6 +506,14 @@ What real apps taught us (all fixed in code):
 
 ---
 
+## 17. As built: hosted mode (v1.1)
+
+- **Tenancy:** one `PhoneHub` Durable Object per account (`idFromName(userId)`); the self-hosted owner is the hub named `owner`, so single-owner relays and existing grants keep working unchanged.
+- **Accounts:** Supabase Auth (email code, Google). The relay verifies a session by calling `GET /auth/v1/user` (cached 5 min) and never stores passwords. The app hands its token over once to pair; after that the phone authenticates with its Keystore key, so signing out of the app is an explicit unlink.
+- **Claude sign-in on hosted relays:** the OAuth consent page asks for the account email, shows a 2-digit number, and the phone's approval prompt shows the same number (number matching, so a stranger can't push approvals onto your phone by typing your email).
+- **Built-in assistant:** `POST /assistant` (SSE: `step`, `reply`, `error`, `done`, plus `: ping` keep-alives). A manual agent loop over the MCP tool definitions (one source of truth), tools run in order, prompt-cached prefix, daily quota per account. Defaults favour speed and cost: Sonnet 5.5 with thinking `between_tools` at low effort; Opus models also get server-side refusal fallbacks. A closed connection stops the run before its next phone action.
+- **Token budget per turn:** compact tool descriptions, screen diffs (`update of X`) instead of full screens, one-line results for steps that worked, junk labels filtered, history capped at 20 turns, text-only history from the app.
+
 ## Sources
 - Google Play Policy Update, Oct 2025 — https://support.google.com/googleplay/android-developer/answer/16585319
 - Google Play: Use of the AccessibilityService API — https://support.google.com/googleplay/android-developer/answer/10964491

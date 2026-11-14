@@ -27,6 +27,12 @@ class CoreApi {
   Future<String?> pair(String url, String token) =>
       _channel.invokeMethod<String>('pair', {'url': url, 'token': token});
   Future<void> unpair() => _channel.invokeMethod('unpair');
+
+  /// Hosted mode: link this phone to the signed-in account. Null on success.
+  Future<String?> pairAccount(String url, String token) =>
+      _channel.invokeMethod<String>('pairAccount', {'url': url, 'token': token});
+  /// Heads-up notification with the assistant's answer (when the app is in the background).
+  Future<void> notifyReply(String text) => _channel.invokeMethod('notifyReply', {'text': text});
   Future<void> setPaused(bool paused) => _channel.invokeMethod('setPaused', {'paused': paused});
   Future<void> setDevLink(bool enabled) => _channel.invokeMethod('setDevLink', {'enabled': enabled});
 
