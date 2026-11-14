@@ -1,11 +1,17 @@
 package com.blueparticlestudios.pasiphae
 
+import android.animation.ValueAnimator
+import android.content.Intent
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
 import android.view.Gravity
 import android.view.WindowManager
+import android.view.animation.PathInterpolator
+import com.blueparticlestudios.pasiphae.core.act.AssistIsland
 import io.flutter.embedding.android.FlutterActivityLaunchConfigs.BackgroundMode
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
 
 /**
  * Long-press the power button (with Pasiphae as the phone's digital assistant):
@@ -13,22 +19,26 @@ import io.flutter.embedding.android.FlutterActivityLaunchConfigs.BackgroundMode
  *
  * The glass is real: the window is only as big as the bar, and Android's
  * compositor blurs the actual app behind it (cross-window blur, Android 12+).
- * Flutter then paints the light on top: rim, highlight, inner glow. It runs the
- * `assistMain` Dart entrypoint and shares MainActivity's bridge to the core.
+ * After you send, the bar hands over to [AssistIsland] (a pill at the top that
+ * stays above any app) and steps behind; tapping the pill brings the bar back
+ * with the reply. Runs the `assistMain` Dart entrypoint.
  */
 class AssistActivity : MainActivity() {
+    private var sheet: MethodChannel? = null
+    private var heightAnim: ValueAnimator? = null
+
     override fun getDartEntrypointFunctionName() = "assistMain"
 
     override fun getBackgroundMode() = BackgroundMode.transparent
 
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val dm = resources.displayMetrics
-        fun dp(v: Int) = (v * dm.density).toInt()
-
         window.setGravity(Gravity.BOTTOM)
-        window.setLayout(dm.widthPixels - dp(20), dp(84))
-        window.attributes = window.attributes.apply { y = dp(16) }
+        window.setLayout(dm.widthPixels - dp(20), dp(BAR_DP))
+        window.attributes = window.attributes.apply { y = dp(BOTTOM_DP) }
         window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
 
         // The glass body. Its outline is also where the blur is clipped.
@@ -41,7 +51,71 @@ class AssistActivity : MainActivity() {
             },
         )
         if (Build.VERSION.SDK_INT >= 31) window.setBackgroundBlurRadius(dp(26))
-
         setFinishOnTouchOutside(true)
+
+        AssistIsland.listener = object : AssistIsland.Listener {
+            override fun onStop() { sheet?.invokeMethod("stop", null) }
+            override fun onOpen() {
+                AssistIsland.hide()
+                startActivity(Intent(this@AssistActivity, AssistActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
+                sheet?.invokeMethod("open", null)
+            }
+            override fun onClose() {
+                AssistIsland.hide()
+                finishAndRemoveTask()
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        AssistIsland.hide()
+        AssistIsland.listener = null
+        super.onDestroy()
+    }
+
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        sheet = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "pasiphae/sheet").also {
+            it.setMethodCallHandler { call, result ->
+                when (call.method) {
+                    // Hand over to the island and step behind your app so Pasiphae can work there.
+                    "island" -> {
+                        val text = call.argument<String>("text").orEmpty()
+                        val state = when (call.argument<String>("state")) {
+                            "done" -> AssistIsland.State.DONE
+                            "error" -> AssistIsland.State.ERROR
+                            else -> AssistIsland.State.WORKING
+                        }
+                        result.success(AssistIsland.show(text, state, window.attributes.y + window.attributes.height))
+                    }
+                    "toBack" -> { moveTaskToBack(true); result.success(null) }
+                    // Grow or shrink the bar (a reply needs room).
+                    "size" -> { setHeight(dp(call.argument<Int>("h") ?: BAR_DP)); result.success(null) }
+                    "close" -> {
+                        AssistIsland.hide()
+                        finishAndRemoveTask()
+                        result.success(null)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+        }
+    }
+
+    private fun setHeight(target: Int) {
+        heightAnim?.cancel()
+        val from = window.attributes.height
+        if (from == target) return
+        heightAnim = ValueAnimator.ofInt(from, target).apply {
+            duration = 320
+            interpolator = PathInterpolator(0.2f, 0f, 0f, 1f)
+            addUpdateListener { window.setLayout(window.attributes.width, it.animatedValue as Int) }
+            start()
+        }
+    }
+
+    private companion object {
+        const val BAR_DP = 84
+        const val BOTTOM_DP = 16
     }
 }

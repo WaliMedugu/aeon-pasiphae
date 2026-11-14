@@ -4,6 +4,8 @@ import type { PhoneHub } from "./hub";
 export interface Env {
   OAUTH_KV: KVNamespace;
   PHONE_HUB: DurableObjectNamespace<PhoneHub>;
+  /** Workers AI: Deepgram Flux for voice input. */
+  AI?: Ai;
   /** Injected by OAuthProvider into handlers it calls. */
   OAUTH_PROVIDER: OAuthHelpers;
 

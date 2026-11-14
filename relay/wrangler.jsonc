@@ -18,6 +18,8 @@
 
   // One PhoneHub per owner: holds the phone's WebSocket, routes tool calls, keeps approvals.
   "durable_objects": { "bindings": [{ "name": "PHONE_HUB", "class_name": "PhoneHub" }] },
+  // Workers AI (Deepgram Flux) for voice input.
+  "ai": { "binding": "AI" },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["PhoneHub"] }]
 
   // Secret (never in this file): PAIRING_TOKEN, set by `npm run setup`.

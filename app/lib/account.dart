@@ -14,7 +14,7 @@ const defaultRelay = 'https://pasiphae-relay.pasiphae-relay.workers.dev';
 
 /// Public settings the server hands out at `/config`.
 class ServerConfig {
-  const ServerConfig({required this.relay, required this.hosted, this.supabaseUrl, this.supabaseKey, this.googleClientId, required this.mcpUrl, required this.assistant});
+  const ServerConfig({required this.relay, required this.hosted, this.supabaseUrl, this.supabaseKey, this.googleClientId, required this.mcpUrl, required this.assistant, this.voice = false});
 
   factory ServerConfig.fromJson(String relay, Map<String, dynamic> j) => ServerConfig(
         relay: relay,
@@ -24,6 +24,7 @@ class ServerConfig {
         googleClientId: j['google_client_id'] as String?,
         mcpUrl: '${j['mcp_url'] ?? '$relay/mcp'}',
         assistant: j['assistant'] == true,
+        voice: j['voice'] == true,
       );
 
   final String relay;
@@ -42,6 +43,9 @@ class ServerConfig {
   /// The built-in assistant is available.
   final bool assistant;
 
+  /// Server-side voice input (Deepgram Flux) is available.
+  final bool voice;
+
   Map<String, dynamic> toJson() => {
         'hosted': hosted,
         'supabase_url': supabaseUrl,
@@ -49,6 +53,7 @@ class ServerConfig {
         'google_client_id': googleClientId,
         'mcp_url': mcpUrl,
         'assistant': assistant,
+        'voice': voice,
       };
 }
 
@@ -210,6 +215,8 @@ class Account {
   }
 
   /// A token that's good for at least a minute.
+  Future<String?> accessToken() => _token();
+
   Future<String?> _token() async {
     final s = session;
     if (s == null) return null;

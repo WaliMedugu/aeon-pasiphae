@@ -44,7 +44,10 @@ class AssistantSession extends ChangeNotifier {
   int? left;
 
   bool get running => _run != null;
-  bool get _away => WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed;
+  /// Off in the power-button sheet: its island shows the answer instead.
+  bool notify = true;
+
+  bool get _away => notify && WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed;
 
   void send(String text) {
     final msg = text.trim();

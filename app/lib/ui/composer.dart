@@ -137,7 +137,7 @@ class ComposerState extends State<Composer> {
         if (done) _finish(send: true);
       },
       onLevel: (l) {
-        if (mounted && _listening) setState(() => _level = ((l + 2) / 12).clamp(0.0, 1.0));
+        if (mounted && _listening) setState(() => _level = l);
       },
       onDone: () => _finish(send: true),
     );
