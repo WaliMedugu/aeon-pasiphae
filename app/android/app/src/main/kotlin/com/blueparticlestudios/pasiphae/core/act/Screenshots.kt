@@ -18,6 +18,8 @@ import kotlin.coroutines.resumeWithException
  * Android rate-limits accessibility screenshots (roughly 3 per second).
  */
 object Screenshots {
+    /** When the service last asked for one (Android allows ~3 a second, shared with the island's glass). */
+    @Volatile var lastAt = 0L
 
     suspend fun capture(svc: PasiphaeService, maxSide: Int, quality: Int): ByteArray {
         val bitmap = grab(svc)
@@ -35,7 +37,15 @@ object Screenshots {
         }
     }
 
-    private suspend fun grab(svc: PasiphaeService): Bitmap = suspendCancellableCoroutine { cont ->
+    private suspend fun grab(svc: PasiphaeService): Bitmap {
+        // Leave room after the island's last glass capture so this one isn't refused.
+        val wait = 360 - (android.os.SystemClock.uptimeMillis() - lastAt)
+        if (wait > 0) kotlinx.coroutines.delay(wait)
+        lastAt = android.os.SystemClock.uptimeMillis()
+        return grabNow(svc)
+    }
+
+    private suspend fun grabNow(svc: PasiphaeService): Bitmap = suspendCancellableCoroutine { cont ->
         svc.takeScreenshot(Display.DEFAULT_DISPLAY, svc.mainExecutor, object : AccessibilityService.TakeScreenshotCallback {
             override fun onSuccess(result: AccessibilityService.ScreenshotResult) {
                 val hw = result.hardwareBuffer

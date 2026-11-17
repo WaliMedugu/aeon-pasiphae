@@ -25,6 +25,14 @@ export interface Env {
   ASSISTANT_EFFORT?: string;
   /** Free-beta cap on assistant requests per user per day. */
   ASSISTANT_DAILY_LIMIT?: string;
+  /** Secret. Pasiphae's human voice (ElevenLabs). Without it, Deepgram Aura-2 speaks. */
+  ELEVENLABS_API_KEY?: string;
+  /** Which ElevenLabs voice (default: the one chosen in ElevenLabs, ihycSANIrpHfhWoaq1g3). */
+  ELEVENLABS_VOICE_ID?: string;
+  /** eleven_v3 (most human, default), eleven_multilingual_v2, or eleven_flash_v2_5 (fastest, flatter). */
+  ELEVENLABS_MODEL?: string;
+  /** Comma-separated emails with no assistant daily cap (secret). */
+  UNLIMITED_EMAILS?: string;
 
   // ── Self-hosted single-owner mode (no accounts) ──
   /** Secret that authorizes pairing a phone. Set by `npm run setup`; `.dev.vars` locally. */

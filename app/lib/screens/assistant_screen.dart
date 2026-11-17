@@ -31,6 +31,13 @@ class AssistantScreen extends StatefulWidget {
 
 /// The conversation and the run in progress. Lives outside the screen so a run
 /// keeps going when you switch tabs or leave the app to watch it work.
+/// One line of a run's story: an action, or the model's own note.
+class RunLine {
+  const RunLine(this.text, {required this.thought});
+  final String text;
+  final bool thought;
+}
+
 class AssistantSession extends ChangeNotifier {
   AssistantSession._();
   static final instance = AssistantSession._();
@@ -40,12 +47,59 @@ class AssistantSession extends ChangeNotifier {
   StreamSubscription<AssistantEvent>? _run;
   String? step;
   int steps = 0;
+
+  /// This run so far, newest last: what it did and what it said it was thinking.
+  final List<RunLine> log = [];
+
+  /// Its own plan for a long job (empty for short tasks).
+  List<String> plan = const [];
+
+  /// It asked you something: options to tap (cleared when you answer).
+  List<String> choices = const [];
   String? quota;
 
   /// Free requests left today (known after the first one).
   int? left;
 
-  bool get running => _run != null;
+  bool get running => _run != null || _remoteId != null;
+
+  /// A task the server is still running that this app didn't start (it was
+  /// restarted or updated mid-task). Followed by polling, stoppable like any run.
+  String? _remoteId;
+  Timer? _remotePoll;
+
+  /// Is a task still running from before? Then follow it (true) instead of starting fresh.
+  Future<bool> adoptRemoteRun() async {
+    if (running) return true;
+    final r = await Account.instance.activeRun();
+    if (r == null || running) return false;
+    _remoteId = '${r['id']}';
+    _runId = _remoteId;
+    step = '${r['step'] ?? 'Working…'}';
+    log.clear();
+    plan = const [];
+    choices = const [];
+    notifyListeners();
+    _remotePoll?.cancel();
+    _remotePoll = Timer.periodic(const Duration(seconds: 3), (_) async {
+      final now = await Account.instance.activeRun();
+      if (_remoteId == null) return;
+      if (now == null || '${now['id']}' != _remoteId) {
+        // It finished (its answer arrives as a notification); pick up the chat.
+        _remotePoll?.cancel();
+        _remoteId = null;
+        await reload();
+        _ended();
+        return;
+      }
+      final s = '${now['step'] ?? ''}';
+      if (s.isNotEmpty && s != step) {
+        step = s;
+        notifyListeners();
+      }
+    });
+    return true;
+  }
   /// Off in the power-button sheet: its island shows the answer instead.
   bool notify = true;
 
@@ -60,16 +114,24 @@ class AssistantSession extends ChangeNotifier {
   VoidCallback? onSpokenDone;
   final _player = AudioPlayer();
 
+  /// The last request was said out loud (so a spoken answer turns into a conversation).
+  bool askedAloud = false;
+
   /// [spoken]: you said it out loud, so Pasiphae answers out loud too.
-  void send(String text, {bool spoken = false}) {
-    _speakReply = spoken;
+  /// [speakReply]: answer out loud anyway (the power-button bar always does).
+  void send(String text, {bool spoken = false, bool? speakReply}) {
+    askedAloud = spoken;
+    _speakReply = speakReply ?? spoken;
     final msg = text.trim();
     if (msg.isEmpty || running) return;
     chat.add(ChatTurn('user', msg));
     step = 'Thinking…';
     steps = 0;
+    log.clear();
+    plan = const [];
+    choices = const [];
     notifyListeners();
-    _run = Account.instance.ask(List.of(chat), surface: surface, speak: spoken).listen(
+    _run = Account.instance.ask(List.of(chat), surface: surface, speak: _speakReply).listen(
           _onEvent,
           onDone: _ended,
           onError: (Object _) => _fail('Something went wrong. Try again.'),
@@ -83,10 +145,22 @@ class AssistantSession extends ChangeNotifier {
         _runId = id;
         return;
       case AssistantStep(:final text):
-        step = text;
+        // Once it has said what it's doing, that stays the headline (not clicks).
+        if (log.isEmpty) step = text;
         steps++;
+      case AssistantPlan(steps: final p):
+        plan = p;
+      case AssistantChoices(:final options):
+        choices = options;
+      case AssistantThought(:final text):
+        if (text.isNotEmpty) {
+          step = text;
+          log.add(RunLine(text, thought: true));
+        }
       case AssistantReply(:final text, :final speech):
-        if (_speakReply) _say(text, speech);
+        // Out loud when you asked out loud, or when it's working in another app
+        // and you'd otherwise never know it finished.
+        if (_speakReply || _away) _say(text, speech);
         chat.add(ChatTurn('assistant', text));
         Account.instance.saveChat(chat);
         if (_away) api.notifyReply(text);
@@ -130,7 +204,6 @@ class AssistantSession extends ChangeNotifier {
     ));
     try {
       await _player.play(source);
-      await _player.setPlaybackRate(Account.instance.speechRate);
       await _player.onPlayerComplete.first.timeout(const Duration(seconds: 60));
       onSpokenDone?.call();
     } catch (_) {}
@@ -153,6 +226,8 @@ class AssistantSession extends ChangeNotifier {
     final id = _runId;
     if (id != null) Account.instance.stopRun(id);
     _run?.cancel();
+    _remotePoll?.cancel();
+    _remoteId = null;
     chat.add(const ChatTurn('error', 'Stopped.'));
     _ended();
   }

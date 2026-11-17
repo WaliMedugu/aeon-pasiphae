@@ -25,6 +25,7 @@ class Composer extends StatefulWidget {
     this.maxLines = 5,
     this.runningHint,
     this.onListening,
+    this.onLevel,
   });
 
   final TextEditingController controller;
@@ -51,6 +52,9 @@ class Composer extends StatefulWidget {
 
   /// Told when the mic opens and closes (the sheet's glow follows it).
   final ValueChanged<bool>? onListening;
+
+  /// Your voice's loudness while listening, 0..1 (for anything that reacts to it).
+  final ValueChanged<double>? onLevel;
 
   @override
   State<Composer> createState() => ComposerState();
@@ -79,10 +83,20 @@ class ComposerState extends State<Composer> {
     widget.controller.removeListener(_onText);
     _silenceTimer?.cancel();
     if (_listening) Voice.instance.cancel();
+    _focus.dispose();
     super.dispose();
   }
 
   bool get listening => _listening;
+
+  final _focus = FocusNode();
+
+  /// Put the cursor in the box (keyboard up) to type.
+  void focus() {
+    if (_listening) Voice.instance.cancel();
+    setState(() => _listening = false);
+    _focus.requestFocus();
+  }
 
   void _onText() => setState(() {});
 
@@ -149,6 +163,7 @@ class ComposerState extends State<Composer> {
       },
       onLevel: (l) {
         if (mounted && _listening) setState(() => _level = l);
+        widget.onLevel?.call(l);
       },
       onDone: () => _finish(send: !_keep),
       onInterrupted: () => stopKeep(),
@@ -202,6 +217,7 @@ class ComposerState extends State<Composer> {
         if (widget.leading != null) ...[widget.leading!, const SizedBox(width: 12)],
         Expanded(
           child: TextField(
+            focusNode: _focus,
             controller: widget.controller,
             minLines: 1,
             maxLines: widget.maxLines,
@@ -214,7 +230,9 @@ class ComposerState extends State<Composer> {
             },
             style: const TextStyle(color: Orbit.ink, fontSize: 16, height: 1.35),
             decoration: InputDecoration(
-              hintText: widget.running ? (widget.runningHint ?? 'Working…') : (_listening ? 'Listening…' : 'Ask Pasiphae to do something'),
+              hintText: widget.running ? (widget.runningHint ?? 'Working…') : (_listening ? 'Listening…' : 'Ask Pasiphae anything'),
+              // A hint never wraps (it would crowd the pill): one line, cut if needed.
+              hintMaxLines: 1,
               hintStyle: TextStyle(color: widget.bare ? const Color(0xB3FFFFFF) : Orbit.inkFaint),
               filled: false,
               border: InputBorder.none,

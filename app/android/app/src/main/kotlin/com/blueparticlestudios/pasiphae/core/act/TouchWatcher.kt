@@ -66,7 +66,10 @@ object TouchWatcher {
             if (view != null) return@post
             val v = View(svc)
             v.setOnTouchListener { _, e ->
+                // Touches on Pasiphae's own island (same app, so Android gives us
+                // where they landed) aren't you using the phone.
                 if (e.actionMasked == MotionEvent.ACTION_OUTSIDE &&
+                    !AssistIsland.contains(e.rawX, e.rawY) &&
                     SystemClock.uptimeMillis() > ignoreUntil &&
                     Core.approvals.list().isEmpty()
                 ) {

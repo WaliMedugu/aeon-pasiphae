@@ -26,6 +26,19 @@ import com.blueparticlestudios.pasiphae.core.safety.Approvals
 class ApprovalActivity : Activity() {
 
     private var approvalId: String? = null
+    private var glass: com.blueparticlestudios.pasiphae.core.act.GlassCard? = null
+
+    override fun onResume() {
+        super.onResume()
+        val svc = PasiphaeService.instance
+        val g = glass
+        if (svc != null && g != null) com.blueparticlestudios.pasiphae.core.act.LiquidGlass.start(svc, "approval") { g.postInvalidate() }
+    }
+
+    override fun onPause() {
+        com.blueparticlestudios.pasiphae.core.act.LiquidGlass.stop("approval")
+        super.onPause()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -60,18 +73,15 @@ class ApprovalActivity : Activity() {
         val accent = if (signIn) violet else amber
 
         window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
-        window.setDimAmount(0.72f)
-        val root = LinearLayout(this).apply {
+        window.setDimAmount(0.45f)
+        // The same liquid glass as the island and the bar.
+        val root = com.blueparticlestudios.pasiphae.core.act.GlassCard(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(24), dp(26), dp(24), dp(20))
-            background = GradientDrawable(
-                GradientDrawable.Orientation.TL_BR,
-                intArrayOf(Color.parseColor("#1F1A3D"), Color.parseColor("#0D0B19")),
-            ).apply {
-                cornerRadius = dp(28).toFloat()
-                setStroke(dp(1), Color.argb(46, 255, 255, 255))
-            }
+            cornerRadius = dp(28).toFloat()
+            dense = true
         }
+        glass = root
         val header = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         header.addView(android.widget.ImageView(this).apply {
             setImageResource(com.blueparticlestudios.pasiphae.R.drawable.ic_stat_pasiphae)

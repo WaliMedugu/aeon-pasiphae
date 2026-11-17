@@ -43,6 +43,15 @@ class PasiphaeService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         Core.init(this)
+        // After an update or a reboot, bring "Hey Pasiphae" back without waiting
+        // for the app to be opened. If Android withholds the mic from a listener
+        // started this way, it notices the silence and asks for one tap.
+        com.blueparticlestudios.pasiphae.core.wake.WakeWordService.shelveIfDisabled(this)
+        if (getSharedPreferences("pasiphae", MODE_PRIVATE).getBoolean("wake_word", false) &&
+            !com.blueparticlestudios.pasiphae.core.wake.WakeWordService.running
+        ) {
+            com.blueparticlestudios.pasiphae.core.wake.WakeWordService.start(this)
+        }
         serviceInfo = serviceInfo.apply {
             flags = flags or AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -86,6 +95,12 @@ class PasiphaeService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
         val pkg = event.packageName?.toString() ?: return
         if (pkg == packageName) return
+        // The app under Pasiphae's glass moved or changed: refresh what the glass shows.
+        when (event.eventType) {
+            AccessibilityEvent.TYPE_VIEW_SCROLLED,
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
+            AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> com.blueparticlestudios.pasiphae.core.act.LiquidGlass.poke()
+        }
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             val cls = event.className?.toString()
             // Widgets and dialogs also fire this; only app-owned classes look like screens.

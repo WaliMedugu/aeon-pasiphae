@@ -1,98 +1,155 @@
 import 'dart:convert';
+import 'dart:io' show Platform;
 
 import 'package:flutter/services.dart';
+
+import 'engine.dart';
+
+/// True in the Windows app (the core is the Pasiphae engine, not Kotlin).
+final bool onPc = Platform.isWindows;
+
+/// "phone" or "PC": for sentences that name this device.
+final String thisDevice = onPc ? 'PC' : 'phone';
+
+/// The three calls the app makes on its core, wherever the core lives.
+abstract class _Bridge {
+  const _Bridge();
+  Future<T?> invokeMethod<T>(String method, [Object? args]);
+  Future<Map<K, V>?> invokeMapMethod<K, V>(String method, [Object? args]);
+  Future<List<T>?> invokeListMethod<T>(String method, [Object? args]);
+}
+
+class _ChannelBridge extends _Bridge {
+  const _ChannelBridge(this.channel);
+  final MethodChannel channel;
+  @override
+  Future<T?> invokeMethod<T>(String method, [Object? args]) => channel.invokeMethod<T>(method, args);
+  @override
+  Future<Map<K, V>?> invokeMapMethod<K, V>(String method, [Object? args]) => channel.invokeMapMethod<K, V>(method, args);
+  @override
+  Future<List<T>?> invokeListMethod<T>(String method, [Object? args]) => channel.invokeListMethod<T>(method, args);
+}
+
+class _EngineBridge extends _Bridge {
+  const _EngineBridge();
+  @override
+  Future<T?> invokeMethod<T>(String method, [Object? args]) async => await Engine.call(method, args) as T?;
+  @override
+  Future<Map<K, V>?> invokeMapMethod<K, V>(String method, [Object? args]) async => (await Engine.call(method, args) as Map?)?.cast<K, V>();
+  @override
+  Future<List<T>?> invokeListMethod<T>(String method, [Object? args]) async => (await Engine.call(method, args) as List?)?.cast<T>();
+}
 
 /// Typed wrapper over the native core (Kotlin). The UI never decides anything
 /// safety-related itself: it shows the core's state and changes its settings.
 class CoreApi {
   const CoreApi([this._channel = const MethodChannel('pasiphae/core')]);
   final MethodChannel _channel;
+  _Bridge get _b => onPc ? const _EngineBridge() : _ChannelBridge(_channel);
+
+  // ── Windows only: linking this computer, and its pass for the assistant ──
+
+  /// Starts linking: your phone shows the returned number. Throws with the reason if it can't.
+  Future<({String code, bool phoneOnline})> linkStart(String email) async {
+    final m = await _b.invokeMapMethod<String, Object?>('linkStart', {'email': email}) ?? const {};
+    if (m['error'] != null) throw StateError('${m['error']}');
+    return (code: '${m['code']}', phoneOnline: m['online'] == true);
+  }
+
+  /// 'pending', 'linked', 'denied' or 'expired'.
+  Future<String> linkPoll() async => await _b.invokeMethod<String>('linkPoll') ?? 'expired';
+
+  /// A two-minute pass proving this linked computer to the server.
+  Future<String?> deviceToken() => _b.invokeMethod<String>('deviceToken');
+
+  /// What Pasiphae never touches on this computer, in plain words.
+  Future<List<String>> offLimits() async => await _b.invokeListMethod<String>('offLimits') ?? const [];
 
   Future<CoreStatus> status() async =>
-      CoreStatus.fromMap(await _channel.invokeMapMethod<String, Object?>('status') ?? const {});
+      CoreStatus.fromMap(await _b.invokeMapMethod<String, Object?>('status') ?? const {});
 
-  Future<void> openAccessibilitySettings() => _channel.invokeMethod('openAccessibilitySettings');
-  Future<void> openNotificationAccessSettings() => _channel.invokeMethod('openNotificationAccessSettings');
-  Future<void> requestBatteryExemption() => _channel.invokeMethod('requestBatteryExemption');
-  Future<void> requestNotificationPermission() => _channel.invokeMethod('requestNotificationPermission');
-  Future<void> openAppSettings() => _channel.invokeMethod('openAppSettings');
+  Future<void> openAccessibilitySettings() => _b.invokeMethod('openAccessibilitySettings');
+  Future<void> openNotificationAccessSettings() => _b.invokeMethod('openNotificationAccessSettings');
+  Future<void> requestBatteryExemption() => _b.invokeMethod('requestBatteryExemption');
+  Future<void> requestNotificationPermission() => _b.invokeMethod('requestNotificationPermission');
+  Future<void> openAppSettings() => _b.invokeMethod('openAppSettings');
 
   /// A pasiphae://pair link the app was opened with, if any (consumed on read).
   Future<PairLink?> pendingPairLink() async {
-    final m = await _channel.invokeMapMethod<String, Object?>('pendingPairLink');
+    final m = await _b.invokeMapMethod<String, Object?>('pendingPairLink');
     return m == null ? null : PairLink('${m['url']}', '${m['token']}');
   }
 
   /// Returns null on success, or what went wrong.
   Future<String?> pair(String url, String token) =>
-      _channel.invokeMethod<String>('pair', {'url': url, 'token': token});
-  Future<void> unpair() => _channel.invokeMethod('unpair');
+      _b.invokeMethod<String>('pair', {'url': url, 'token': token});
+  Future<void> unpair() => _b.invokeMethod('unpair');
 
   /// Hosted mode: link this phone to the signed-in account. Null on success.
   Future<String?> pairAccount(String url, String token) =>
-      _channel.invokeMethod<String>('pairAccount', {'url': url, 'token': token});
+      _b.invokeMethod<String>('pairAccount', {'url': url, 'token': token});
   /// Heads-up notification with the assistant's answer (when the app is in the background).
   /// Power-button sheet: step behind the app you were in (Pasiphae keeps working).
-  Future<void> moveToBack() => _channel.invokeMethod('moveToBack');
-  Future<void> close() => _channel.invokeMethod('close');
-  Future<void> setWakeWord(bool enabled) => _channel.invokeMethod('setWakeWord', {'enabled': enabled});
-  Future<void> openAssistantSettings() => _channel.invokeMethod('openAssistantSettings');
+  Future<void> moveToBack() => _b.invokeMethod('moveToBack');
+  Future<void> close() => _b.invokeMethod('close');
+  Future<void> setWakeWord(bool enabled) => _b.invokeMethod('setWakeWord', {'enabled': enabled});
+  Future<void> openAssistantSettings() => _b.invokeMethod('openAssistantSettings');
 
   /// Calls, silent mode, headphones: so the mic and the voice behave.
   Future<AudioState> audioState() async {
-    final m = await _channel.invokeMapMethod<String, Object?>('audioState') ?? const {};
+    final m = await _b.invokeMapMethod<String, Object?>('audioState') ?? const {};
     return AudioState(inCall: m['inCall'] == true, silent: m['silent'] == true, headphones: m['headphones'] == true);
   }
 
   /// 'listen' pauses music and video while you talk; release lets them resume.
-  Future<bool> audioFocus(String kind) async => await _channel.invokeMethod<bool>('audioFocus', {'kind': kind}) ?? false;
-  Future<void> audioRelease() => _channel.invokeMethod('audioRelease');
+  Future<bool> audioFocus(String kind) async => await _b.invokeMethod<bool>('audioFocus', {'kind': kind}) ?? false;
+  Future<void> audioRelease() => _b.invokeMethod('audioRelease');
 
-  Future<void> notifyReply(String text) => _channel.invokeMethod('notifyReply', {'text': text});
-  Future<void> setPaused(bool paused) => _channel.invokeMethod('setPaused', {'paused': paused});
-  Future<void> setDevLink(bool enabled) => _channel.invokeMethod('setDevLink', {'enabled': enabled});
+  Future<void> notifyReply(String text) => _b.invokeMethod('notifyReply', {'text': text});
+  Future<void> setPaused(bool paused) => _b.invokeMethod('setPaused', {'paused': paused});
+  Future<void> setDevLink(bool enabled) => _b.invokeMethod('setDevLink', {'enabled': enabled});
 
   Future<List<AppTrust>> apps() async {
-    final list = await _channel.invokeListMethod<Object?>('apps') ?? const [];
+    final list = await _b.invokeListMethod<Object?>('apps') ?? const [];
     return [for (final m in list.cast<Map<Object?, Object?>>()) AppTrust.fromMap(m)];
   }
 
   Future<void> setTrust(String pkg, TrustLevel? level) =>
-      _channel.invokeMethod('setTrust', {'pkg': pkg, 'level': level?.id});
-  Future<void> setDefaultTrust(TrustLevel level) => _channel.invokeMethod('setDefaultTrust', {'level': level.id});
+      _b.invokeMethod('setTrust', {'pkg': pkg, 'level': level?.id});
+  Future<void> setDefaultTrust(TrustLevel level) => _b.invokeMethod('setDefaultTrust', {'level': level.id});
 
   Future<List<AuditEntry>> audit({int limit = 300}) async {
-    final lines = await _channel.invokeListMethod<String>('audit', {'limit': limit}) ?? const [];
+    final lines = await _b.invokeListMethod<String>('audit', {'limit': limit}) ?? const [];
     return [for (final l in lines) ?AuditEntry.tryParse(l)];
   }
 
-  Future<void> clearAudit() => _channel.invokeMethod('clearAudit');
+  Future<void> clearAudit() => _b.invokeMethod('clearAudit');
 
   Future<Map<String, List<String>>> memory() async {
-    final m = await _channel.invokeMapMethod<String, Object?>('memory') ?? const {};
+    final m = await _b.invokeMapMethod<String, Object?>('memory') ?? const {};
     return {for (final e in m.entries) e.key: [for (final n in (e.value as List? ?? const [])) '$n']};
   }
 
   Future<void> memoryAdd(String scope, String note) =>
-      _channel.invokeMethod('memoryAdd', {'scope': scope, 'note': note});
+      _b.invokeMethod('memoryAdd', {'scope': scope, 'note': note});
   Future<void> memoryRemove(String scope, int index) =>
-      _channel.invokeMethod('memoryRemove', {'scope': scope, 'index': index});
+      _b.invokeMethod('memoryRemove', {'scope': scope, 'index': index});
 
   Future<List<Grant>> grants() async {
-    final list = await _channel.invokeListMethod<Object?>('grants') ?? const [];
+    final list = await _b.invokeListMethod<Object?>('grants') ?? const [];
     return [for (final m in list.cast<Map<Object?, Object?>>()) Grant.fromMap(m)];
   }
 
-  Future<void> revokeGrant(String id) => _channel.invokeMethod('revokeGrant', {'id': id});
+  Future<void> revokeGrant(String id) => _b.invokeMethod('revokeGrant', {'id': id});
 
   Future<List<PendingApproval>> approvals() async {
-    final list = await _channel.invokeListMethod<Object?>('approvals') ?? const [];
+    final list = await _b.invokeListMethod<Object?>('approvals') ?? const [];
     return [
       for (final m in list.cast<Map<Object?, Object?>>()) PendingApproval('${m['id']}', '${m['title']}', '${m['detail']}'),
     ];
   }
 
-  Future<void> openApproval(String id) => _channel.invokeMethod('openApproval', {'id': id});
+  Future<void> openApproval(String id) => _b.invokeMethod('openApproval', {'id': id});
 }
 
 enum RelayState { unpaired, connecting, online, offline }
@@ -104,6 +161,7 @@ class CoreStatus {
     required this.paused,
     required this.relayUrl,
     this.userId,
+    this.email,
     required this.relayState,
     required this.relayError,
     required this.devLink,
@@ -126,6 +184,7 @@ class CoreStatus {
         paused: m['paused'] == true,
         relayUrl: m['relayUrl'] as String?,
         userId: m['userId'] as String?,
+        email: m['email'] as String?,
         relayState: switch ('${m['relayState']}') {
           'ONLINE' => RelayState.online,
           'CONNECTING' => RelayState.connecting,
@@ -156,6 +215,9 @@ class CoreStatus {
 
   /// The account this phone belongs to ("owner" on a self-hosted relay).
   final String? userId;
+
+  /// Windows: the account this computer is linked to.
+  final String? email;
   final RelayState relayState;
   final String? relayError;
   final bool devLink;

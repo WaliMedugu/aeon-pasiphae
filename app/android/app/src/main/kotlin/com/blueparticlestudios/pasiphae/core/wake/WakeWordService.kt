@@ -2,13 +2,16 @@ package com.blueparticlestudios.pasiphae.core.wake
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.media.AudioFormat
@@ -19,6 +22,7 @@ import android.os.BatteryManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.util.Log
@@ -29,18 +33,64 @@ import com.k2fsa.sherpa.onnx.FeatureConfig
 import com.k2fsa.sherpa.onnx.KeywordSpotter
 import com.k2fsa.sherpa.onnx.KeywordSpotterConfig
 import com.k2fsa.sherpa.onnx.OnlineModelConfig
+import com.k2fsa.sherpa.onnx.OnlineStream
 import com.k2fsa.sherpa.onnx.OnlineTransducerModelConfig
+import java.io.File
+import java.io.FileOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.math.log10
+import kotlin.math.max
+import kotlin.math.sqrt
 
 /**
- * "Hey Pasiphae": an on-device keyword spotter (sherpa-onnx, ~5 MB model) that
- * listens in 100 ms chunks and opens the glass bar when it hears the phrase.
- * Nothing leaves the phone. To save battery it only listens while the screen is
- * on or the phone is charging, never during a call, and not while Pasiphae's own
- * windows are open (they use the mic themselves).
+ * "Hey Pasiphae": an on-device keyword spotter (sherpa-onnx, ~5 MB model).
+ * Nothing leaves the phone.
+ *
+ * Battery, in three layers:
+ *  1. The mic is only open while the phone is unlocked, and on battery only
+ *     for ten minutes after the screen last came on (see micAllowed); never
+ *     in Battery Saver or under 20%, during a call, or while Pasiphae's own
+ *     windows are open. Otherwise it holds nothing and the thread sleeps.
+ *  2. A speech gate: each 100 ms of sound costs one loudness sum. The neural
+ *     model only runs when the level rises clearly above the room's own noise,
+ *     so in a quiet room it is idle almost all the time.
+ *  3. A 0.8 s pre-roll ring keeps the start of "Hey…" so gating loses nothing.
  */
 class WakeWordService : Service() {
     @Volatile private var stopping = false
     private var worker: Thread? = null
+    private val nudge = Object()
+
+    // Kept current by broadcasts instead of asking the system 10× a second.
+    @Volatile private var screenOn = true
+    @Volatile private var charging = false
+    @Volatile private var unlocked = false
+    @Volatile private var powerSave = false
+    @Volatile private var screenOnAt = 0L // elapsedRealtime of the last screen-on
+    // Android hands us digital silence while another app has the mic (a voice
+    // note, a call app) or if the listener restarted while Pasiphae was closed.
+    @Volatile private var silencedUntil = 0L
+    @Volatile private var silencedStreak = 0
+    @Volatile private var paused = false // silenced for a long while: say so
+
+    private val watcher = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) {
+            when (i.action) {
+                Intent.ACTION_SCREEN_ON -> {
+                    screenOn = true
+                    screenOnAt = SystemClock.elapsedRealtime()
+                    unlocked = !getSystemService(KeyguardManager::class.java).isKeyguardLocked
+                }
+                Intent.ACTION_SCREEN_OFF -> { screenOn = false; unlocked = false }
+                Intent.ACTION_USER_PRESENT -> unlocked = true
+                Intent.ACTION_POWER_CONNECTED -> charging = true
+                Intent.ACTION_POWER_DISCONNECTED -> charging = false
+                PowerManager.ACTION_POWER_SAVE_MODE_CHANGED -> powerSave = getSystemService(PowerManager::class.java).isPowerSaveMode
+            }
+            wakeUp()
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -63,107 +113,251 @@ class WakeWordService : Service() {
             stopSelf()
             return
         }
+        screenOn = getSystemService(PowerManager::class.java).isInteractive
+        charging = getSystemService(BatteryManager::class.java).isCharging
+        powerSave = getSystemService(PowerManager::class.java).isPowerSaveMode
+        unlocked = screenOn && !getSystemService(KeyguardManager::class.java).isKeyguardLocked
+        screenOnAt = SystemClock.elapsedRealtime()
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_ON); addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_USER_PRESENT)
+            addAction(Intent.ACTION_POWER_CONNECTED); addAction(Intent.ACTION_POWER_DISCONNECTED)
+            addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
+        }
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(watcher, filter, RECEIVER_NOT_EXPORTED) else registerReceiver(watcher, filter)
         worker = Thread(::loop, "hey-pasiphae").apply { priority = Thread.NORM_PRIORITY - 1; start() }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_UI_OPEN -> uiOpen = true
-            ACTION_UI_CLOSED -> uiOpen = false
+            // Opening Pasiphae also gives the listener its mic back if Android
+            // had silenced it (a listener restarted in the background can't hear).
+            ACTION_UI_CLOSED -> { uiOpen = false; silencedUntil = 0L; silencedStreak = 0 }
+            ACTION_OFF -> {
+                getSharedPreferences("pasiphae", MODE_PRIVATE).edit().putBoolean("wake_word", false).apply()
+                stopSelf()
+            }
         }
-        if (intent?.action == ACTION_OFF) {
-            getSharedPreferences("pasiphae", MODE_PRIVATE).edit().putBoolean("wake_word", false).apply()
-            stopSelf()
-        }
+        wakeUp()
         return START_STICKY
     }
 
     override fun onDestroy() {
         stopping = true
         running = false
+        try { unregisterReceiver(watcher) } catch (_: Exception) {}
         worker?.interrupt()
         super.onDestroy()
     }
 
+    private fun wakeUp() = synchronized(nudge) { nudge.notifyAll() }
+
+    private fun spotter() = KeywordSpotter(
+        assets,
+        KeywordSpotterConfig(
+            featConfig = FeatureConfig(sampleRate = RATE, featureDim = 80),
+            modelConfig = OnlineModelConfig(
+                transducer = OnlineTransducerModelConfig(
+                    encoder = "kws/encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx",
+                    decoder = "kws/decoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx",
+                    joiner = "kws/joiner-epoch-12-avg-2-chunk-16-left-64.int8.onnx",
+                ),
+                tokens = "kws/tokens.txt",
+                modelType = "zipformer2",
+                numThreads = 1,
+            ),
+            keywordsFile = "kws/keywords.txt",
+            keywordsScore = 1.5f,
+            keywordsThreshold = 0.25f,
+            numTrailingBlanks = 1,
+        ),
+    )
+
     @SuppressLint("MissingPermission")
     private fun loop() {
-        val kws = try {
-            KeywordSpotter(
-                assets,
-                KeywordSpotterConfig(
-                    featConfig = FeatureConfig(sampleRate = RATE, featureDim = 80),
-                    modelConfig = OnlineModelConfig(
-                        transducer = OnlineTransducerModelConfig(
-                            encoder = "kws/encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx",
-                            decoder = "kws/decoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx",
-                            joiner = "kws/joiner-epoch-12-avg-2-chunk-16-left-64.int8.onnx",
-                        ),
-                        tokens = "kws/tokens.txt",
-                        modelType = "zipformer2",
-                        numThreads = 1,
-                    ),
-                    keywordsFile = "kws/keywords.txt",
-                ),
-            )
-        } catch (e: Throwable) {
+        val kws = try { spotter() } catch (e: Throwable) {
             Log.e(TAG, "keyword spotter failed to load", e)
             stopSelf()
             return
         }
-        var stream = kws.createStream()
         var rec: AudioRecord? = null
+        var stream: OnlineStream? = null
         val chunk = ShortArray(RATE / 10) // 100 ms
-        val samples = FloatArray(chunk.size)
+        val gate = SpeechGate()
+        val preroll = ArrayDeque<FloatArray>()
+        val stats = Stats()
+        val capture = Capture()
+        var hang = 0
+        var burstPeak = 0f
+        var loudRun = 0
+        var silentChunks = 0
+        var sinceCheck = 0
+
+        fun closeMic() {
+            rec?.let { try { it.stop() } catch (_: Exception) {}; it.release() }
+            rec = null
+            stream?.release(); stream = null
+            preroll.clear()
+        }
+
         try {
             while (!stopping) {
-                if (!shouldListen()) {
-                    rec?.let { try { it.stop() } catch (_: Exception) {}; it.release() }
-                    rec = null
-                    Thread.sleep(800)
-                    continue
+                // Re-check calls/our own windows once a second; screen and power
+                // arrive by broadcast.
+                if (rec == null || ++sinceCheck >= 10) {
+                    sinceCheck = 0
+                    if (!shouldListen()) {
+                        closeMic()
+                        synchronized(nudge) { nudge.wait(if (screenOn) 1_000 else 60_000) }
+                        continue
+                    }
                 }
                 if (rec == null) {
                     if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) { Thread.sleep(2000); continue }
                     val min = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-                    rec = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(min, chunk.size * 4))
-                    if (rec.state != AudioRecord.STATE_INITIALIZED) { rec.release(); rec = null; Thread.sleep(2000); continue }
-                    rec.startRecording()
-                    stream.release()
-                    stream = kws.createStream()
+                    val r = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(min, chunk.size * 4))
+                    if (r.state != AudioRecord.STATE_INITIALIZED) { r.release(); Thread.sleep(2000); continue }
+                    r.startRecording()
+                    rec = r
+                    silentChunks = 0
                 }
-                val n = rec.read(chunk, 0, chunk.size)
+                val n = rec!!.read(chunk, 0, chunk.size)
                 if (n <= 0) { Thread.sleep(50); continue }
-                for (i in 0 until n) samples[i] = chunk[i] / 32768f
-                stream.acceptWaveform(if (n == samples.size) samples else samples.copyOf(n), RATE)
-                while (kws.isReady(stream)) kws.decode(stream)
-                if (kws.getResult(stream).keyword.isNotBlank()) {
-                    // A fresh stream, not reset(): reset left the encoder misaligned
-                    // (17 frames for a 16-frame chunk) and crashed the engine.
-                    stream.release()
-                    stream = kws.createStream()
-                    rec.stop(); rec.release(); rec = null // hand the mic to the glass bar
+
+                // Exact digital silence for 3 s = Android is withholding the mic.
+                // Back off (15 s, 30 s … 5 min) instead of "listening" to nothing,
+                // and after three tries say so in the notification.
+                var allZero = true
+                for (i in 0 until n) if (chunk[i].toInt() != 0) { allZero = false; break }
+                silentChunks = if (allZero) silentChunks + 1 else 0
+                if (silentChunks >= 30) {
+                    silencedStreak++
+                    closeMic()
+                    if (silencedStreak >= 3) {
+                        // Still withheld after ~2 min: stop poking the mic (the
+                        // privacy dot would keep flashing) until Pasiphae is opened.
+                        Log.w(TAG, "wake: mic withheld by Android; paused until Pasiphae is opened")
+                        silencedUntil = Long.MAX_VALUE
+                        if (!paused) { paused = true; refreshNotification() }
+                    } else {
+                        val backoff = 15_000L shl (silencedStreak - 1) // 15 s, then 30 s
+                        silencedUntil = SystemClock.elapsedRealtime() + backoff
+                        Log.w(TAG, "wake: mic withheld by Android; retrying in ${backoff / 1000}s")
+                    }
+                    continue
+                }
+                if (!allZero) {
+                    silencedStreak = 0
+                    if (paused) { paused = false; refreshNotification() }
+                }
+
+                val frame = FloatArray(n) { chunk[it] / 32768f }
+                val loud = gate.hear(frame)
+                loudRun = if (loud) loudRun + 1 else 0
+                stats.add(gate, stream != null)
+                capture.refresh()
+
+                var s = stream
+                if (s == null) {
+                    preroll.addLast(frame)
+                    while (preroll.size > PREROLL_CHUNKS) preroll.removeFirst()
+                    // A tap on the glass or a knock fits inside one 100 ms chunk;
+                    // a voice lasts longer. Two loud chunks in a row = talking.
+                    if (loudRun < 2) { stats.maybeLog(); continue }
+                    // Someone's talking: wake the model with the last 0.8 s too.
+                    s = kws.createStream()
+                    burstPeak = preroll.maxOf { rms(it) }
+                    val g = gain(burstPeak)
+                    for (f in preroll) s.acceptWaveform(scaled(f, g), RATE)
+                    capture.begin(preroll)
+                    preroll.clear()
+                    stream = s
+                    hang = HANG_CHUNKS
+                    stats.segments++
+                } else {
+                    if (gate.level > burstPeak) burstPeak = gate.level
+                    s.acceptWaveform(scaled(frame, gain(burstPeak)), RATE)
+                    capture.add(frame)
+                    hang = if (loud) HANG_CHUNKS else hang - 1
+                }
+                while (kws.isReady(s)) kws.decode(s)
+                val heard = kws.getResult(s).keyword
+                if (heard.isNotBlank()) {
+                    Log.i(TAG, "wake: heard \"$heard\" (level ${db(gate.level)} dB, floor ${db(gate.floor)} dB)")
+                    stats.hits++
+                    capture.save("hit")
+                    // A fresh stream next time, never reset(): reset left the
+                    // encoder misaligned and crashed the engine.
+                    closeMic() // hand the mic to the glass bar
                     wake()
                     Thread.sleep(2500)
+                    continue
                 }
+                if (hang <= 0) {
+                    s.release(); stream = null
+                    capture.save("miss")
+                }
+                stats.maybeLog()
             }
         } catch (_: InterruptedException) {
         } catch (e: Throwable) {
             Log.e(TAG, "listening stopped", e)
         } finally {
-            rec?.let { try { it.stop() } catch (_: Exception) {}; it.release() }
-            stream.release()
+            closeMic()
             kws.release()
         }
     }
 
-    /** Screen on or charging; not in a call; Pasiphae's own windows closed. */
+    /** Screen on or charging; not in a call; Pasiphae's own windows closed; mic not withheld. */
     private fun shouldListen(): Boolean {
-        if (uiOpen) return false
+        if (uiOpen || SystemClock.elapsedRealtime() < silencedUntil) return false
+        val state = MicState(
+            screenOn = screenOn,
+            unlocked = unlocked,
+            charging = charging,
+            powerSave = powerSave,
+            batteryPct = getSystemService(BatteryManager::class.java).getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY),
+            sinceScreenOnMs = SystemClock.elapsedRealtime() - screenOnAt,
+        )
+        if (!micAllowed(state)) return false
         val am = getSystemService(AudioManager::class.java)
-        if (am.mode == AudioManager.MODE_IN_CALL || am.mode == AudioManager.MODE_IN_COMMUNICATION || am.mode == AudioManager.MODE_RINGTONE) return false
-        val interactive = getSystemService(PowerManager::class.java).isInteractive
-        val charging = getSystemService(BatteryManager::class.java).isCharging
-        return interactive || charging
+        val mode = am.mode
+        if (mode == AudioManager.MODE_IN_CALL || mode == AudioManager.MODE_IN_COMMUNICATION || mode == AudioManager.MODE_RINGTONE) return false
+        // Video or music out of the phone's own speaker: the mic hears it with no
+        // echo cancelling, so the model would run nonstop (~14% of a core) and
+        // still struggle to pick your voice out. Rest until it stops; with
+        // earbuds or headphones the mic stays clear, so keep listening.
+        if (am.isMusicActive && !headphones(am)) return false
+        return true
+    }
+
+    /** Everything the mic rule may look at. Re-read once a second while listening. */
+    private data class MicState(
+        val screenOn: Boolean,
+        val unlocked: Boolean, // screen on and past the lock screen
+        val charging: Boolean,
+        val powerSave: Boolean, // Android's Battery Saver is on
+        val batteryPct: Int, // 0..100
+        val sinceScreenOnMs: Long, // how long ago the screen last came on
+    )
+
+    /**
+     * The battery rule: may the microphone be open right now? False closes the
+     * mic completely (no privacy dot, no audio pipeline, thread asleep).
+     */
+    private fun micAllowed(s: MicState): Boolean {
+        // Locked or screen off: the glass bar can't open there, so don't listen.
+        if (!s.unlocked) return false
+        // Plugged in costs no battery: listen for as long as the phone is in use.
+        if (s.charging) return true
+        if (s.powerSave || s.batteryPct < LOW_BATTERY_PCT) return false
+        // On battery: only for a while after the phone was last woken.
+        return s.sinceScreenOnMs < LISTEN_WINDOW_MS
+    }
+
+    private fun headphones(am: AudioManager) = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any {
+        it.type in HEADPHONE_TYPES
     }
 
     private fun wake() {
@@ -171,6 +365,93 @@ class WakeWordService : Service() {
             getSystemService(Vibrator::class.java)?.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK))
         } catch (_: Exception) {}
         startActivity(Intent(this, AssistActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
+    }
+
+    /**
+     * "Is someone talking?" for the price of one sum per 100 ms. The noise floor
+     * follows the room: it drops quickly to quieter levels and rises slowly
+     * (about 30 s) toward louder ones, so a fan or a TV becomes the new normal
+     * but a voice still stands out above it.
+     */
+    private class SpeechGate {
+        var level = 0f
+        var floor = 0.002f
+        fun hear(frame: FloatArray): Boolean {
+            var sum = 0.0
+            for (x in frame) sum += (x * x).toDouble()
+            level = sqrt(sum / frame.size).toFloat()
+            floor = if (level < floor) floor * 0.8f + level * 0.2f else floor * 0.997f + level * 0.003f
+            floor = floor.coerceIn(0.0002f, 0.05f)
+            return level > max(floor * RATIO, MIN_LEVEL)
+        }
+    }
+
+    /** One log line every 30 s, so "it never triggers" can be told apart from "it can't hear". */
+    private class Stats {
+        var segments = 0
+        var hits = 0
+        private var chunks = 0
+        private var open = 0
+        private var peak = 0f
+        private var since = SystemClock.elapsedRealtime()
+        private var lastFloor = 0f
+        fun add(g: SpeechGate, modelOn: Boolean) {
+            chunks++
+            if (modelOn) open++
+            if (g.level > peak) peak = g.level
+            lastFloor = g.floor
+        }
+        fun maybeLog() {
+            val now = SystemClock.elapsedRealtime()
+            if (now - since < 30_000 || chunks == 0) return
+            Log.i(TAG, "wake: floor ${db(lastFloor)} dB, peak ${db(peak)} dB, model on ${open * 100 / chunks}% of the time, $segments speech bursts, $hits wakes")
+            chunks = 0; open = 0; peak = 0f; segments = 0; hits = 0; since = now
+        }
+    }
+
+    /**
+     * For tuning only: while a file named "on" exists in
+     * Android/data/<app>/files/wake_debug, each speech burst is saved there as a
+     * WAV (last 20 kept). Nothing is saved otherwise; nothing is uploaded.
+     */
+    private inner class Capture {
+        private val dir: File? by lazy { getExternalFilesDir("wake_debug") }
+        private var on = false
+        private var checkedAt = 0L
+        private val buf = ArrayList<FloatArray>()
+
+        fun refresh() {
+            val now = SystemClock.elapsedRealtime()
+            if (now - checkedAt < 5_000) return
+            checkedAt = now
+            on = dir?.let { File(it, "on").exists() } == true
+            if (!on) buf.clear()
+        }
+
+        fun begin(pre: Collection<FloatArray>) { buf.clear(); if (on) buf.addAll(pre) }
+        fun add(f: FloatArray) { if (on && buf.size < 80) buf.add(f) }
+
+        fun save(tag: String) {
+            val d = dir
+            if (!on || d == null || buf.isEmpty()) { buf.clear(); return }
+            try {
+                val total = buf.sumOf { it.size }
+                val bb = ByteBuffer.allocate(44 + total * 2).order(ByteOrder.LITTLE_ENDIAN)
+                bb.put("RIFF".toByteArray()).putInt(36 + total * 2).put("WAVE".toByteArray())
+                bb.put("fmt ".toByteArray()).putInt(16).putShort(1).putShort(1).putInt(RATE).putInt(RATE * 2).putShort(2).putShort(16)
+                bb.put("data".toByteArray()).putInt(total * 2)
+                for (f in buf) for (x in f) bb.putShort((x * 32767f).toInt().coerceIn(-32768, 32767).toShort())
+                FileOutputStream(File(d, "${System.currentTimeMillis()}_$tag.wav")).use { it.write(bb.array()) }
+                d.listFiles { f -> f.name.endsWith(".wav") }?.sortedBy { it.name }?.dropLast(20)?.forEach { it.delete() }
+            } catch (e: Exception) {
+                Log.w(TAG, "wake: capture failed: ${e.message}")
+            }
+            buf.clear()
+        }
+    }
+
+    private fun refreshNotification() {
+        try { getSystemService(NotificationManager::class.java).notify(ID, notification()) } catch (_: Exception) {}
     }
 
     private fun notification(): Notification {
@@ -184,8 +465,8 @@ class WakeWordService : Service() {
         val off = PendingIntent.getService(this, 6, Intent(this, WakeWordService::class.java).setAction(ACTION_OFF), PendingIntent.FLAG_IMMUTABLE)
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_pasiphae)
-            .setContentTitle("Listening for “Hey Pasiphae”")
-            .setContentText("Only on this phone. Pauses with the screen off unless charging.")
+            .setContentTitle(if (paused) "“Hey Pasiphae” is paused" else "Listening for “Hey Pasiphae”")
+            .setContentText(if (paused) "Android paused the mic. Tap to open Pasiphae and resume." else "Only on this phone, while it’s unlocked. Rests to save battery.")
             .setOngoing(true)
             .setContentIntent(open)
             .addAction(Notification.Action.Builder(android.graphics.drawable.Icon.createWithResource(this, R.drawable.ic_stat_pasiphae), "Turn off", off).build())
@@ -197,16 +478,63 @@ class WakeWordService : Service() {
         private const val ID = 41
         private const val CHANNEL = "wake"
         private const val RATE = 16000
+        private const val LISTEN_WINDOW_MS = 10 * 60_000L // on battery: mic open this long after screen-on
+        private const val LOW_BATTERY_PCT = 20
+        private const val PREROLL_CHUNKS = 8 // 0.8 s kept from before the sound began
+        private const val HANG_CHUNKS = 8 // keep the model on 0.8 s after the sound stops
+        private const val RATIO = 2.2f // ~7 dB above the room counts as "someone's talking"
+        private const val MIN_LEVEL = 0.0015f // about -56 dBFS; below this it's silence
+        private val HEADPHONE_TYPES = setOf(
+            android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET, android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+            android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+            android.media.AudioDeviceInfo.TYPE_USB_HEADSET, android.media.AudioDeviceInfo.TYPE_HEARING_AID,
+            android.media.AudioDeviceInfo.TYPE_BLE_HEADSET, android.media.AudioDeviceInfo.TYPE_BLE_SPEAKER,
+        )
+        private const val TARGET_LEVEL = 0.1f // -20 dBFS: where the model scores best
+        private const val MAX_GAIN = 30f
         private const val ACTION_OFF = "com.blueparticlestudios.pasiphae.WAKE_OFF"
         private const val ACTION_UI_OPEN = "com.blueparticlestudios.pasiphae.UI_OPEN"
         private const val ACTION_UI_CLOSED = "com.blueparticlestudios.pasiphae.UI_CLOSED"
+
+        private fun db(x: Float) = if (x <= 0f) -120 else (20 * log10(x)).toInt()
+
+        private fun rms(f: FloatArray): Float {
+            var sum = 0.0
+            for (x in f) sum += (x * x).toDouble()
+            return sqrt(sum / f.size).toFloat()
+        }
+
+        /**
+         * The model was trained on podcast-loud speech; a phone across the desk
+         * hears you 20–30 dB quieter, and quiet input scores below threshold.
+         * Bring each burst up toward podcast level, judged by its loudest
+         * 100 ms so far (so the gain only ever comes down within a burst).
+         */
+        private fun gain(peak: Float) = if (peak <= 0f) 1f else (TARGET_LEVEL / peak).coerceIn(1f, MAX_GAIN)
+
+        private fun scaled(f: FloatArray, g: Float) = if (g == 1f) f else FloatArray(f.size) { f[it] * g }
+
+        /**
+         * Master switch. False shelves "Hey Pasiphae": nothing starts the listener
+         * (hide the row in settings_screen.dart too).
+         */
+        const val ENABLED = true
 
         @Volatile var running = false
 
         /** Pasiphae's own window is in front (it listens itself). */
         @Volatile var uiOpen = false
 
+        /** Turns the listener off for good if the feature is shelved. */
+        fun shelveIfDisabled(ctx: Context) {
+            if (ENABLED) return
+            val prefs = ctx.getSharedPreferences("pasiphae", Context.MODE_PRIVATE)
+            if (prefs.getBoolean("wake_word", false)) prefs.edit().putBoolean("wake_word", false).apply()
+            stop(ctx)
+        }
+
         fun start(ctx: Context) {
+            if (!ENABLED) return
             try { ctx.startForegroundService(Intent(ctx, WakeWordService::class.java)) } catch (e: Exception) { Log.w(TAG, "wake word: ${e.message}") }
         }
 

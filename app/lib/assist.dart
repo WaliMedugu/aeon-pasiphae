@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 
 import 'account.dart';
@@ -8,7 +9,6 @@ import 'core_api.dart';
 import 'screens/assistant_screen.dart';
 import 'ui/composer.dart';
 import 'ui/icons.dart';
-import 'ui/orb.dart';
 import 'ui/theme.dart';
 import 'ui/widgets.dart';
 
@@ -44,7 +44,8 @@ class QuickAssist extends StatefulWidget {
 
 class _QuickAssistState extends State<QuickAssist> with WidgetsBindingObserver {
   static const _sheet = MethodChannel('pasiphae/sheet');
-  static const _barDp = 84;
+  /// The bar is the island's size (it opens where the island lives).
+  static const _barDp = 64;
 
   final _input = TextEditingController();
   final _composer = GlobalKey<ComposerState>();
@@ -66,6 +67,10 @@ class _QuickAssistState extends State<QuickAssist> with WidgetsBindingObserver {
     _s.surface = 'sheet';
     _s.onSpokenDone = _converse;
     _s.reload();
+    // First open: listen or type, by how it was opened.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_mode == _Mode.bar && !_s.running) _arrive();
+    });
     _s.addListener(_changed);
     _input.addListener(_fitText);
     _sheet.setMethodCallHandler((call) async {
@@ -73,7 +78,31 @@ class _QuickAssistState extends State<QuickAssist> with WidgetsBindingObserver {
         case 'stop':
           _s.stop();
         case 'open':
+          // Chat from the island: the bar is in charge now, so progress shows
+          // here instead of re-raising the island over it.
+          _island = false;
           _openReply();
+        case 'outside':
+          _outside();
+        case 'continue':
+          if (!_s.running) _send('continue', false);
+        // The phone is locked: the bar closed; make sure the mic is off.
+        case 'locked':
+          final c = _composer.currentState;
+          if (c != null && c.listening) c.focus();
+        // Tapped one of its options on the island.
+        case 'choice':
+          if (!_s.running && call.arguments is String) _send(call.arguments as String, false);
+        // "Other": the bar opens with the keyboard for your own answer.
+        case 'other':
+          _island = false;
+          _openReply();
+          // The bar's window needs a beat to take focus before a keyboard can show.
+          Future<void>.delayed(const Duration(milliseconds: 300), () {
+            if (!mounted) return;
+            _composer.currentState?.focus();
+            SystemChannels.textInput.invokeMethod<void>('TextInput.show');
+          });
       }
       return null;
     });
@@ -93,11 +122,48 @@ class _QuickAssistState extends State<QuickAssist> with WidgetsBindingObserver {
     if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) _away = true;
     if (state == AppLifecycleState.resumed && _away) {
       _away = false;
-      if (_mode == _Mode.bar && !_s.running) {
-        _input.clear();
-        final c = _composer.currentState;
-        if (c != null && !c.listening) c.listen();
+      if (_mode == _Mode.bar && !_s.running) _arrive();
+    }
+  }
+
+  /// The bar just opened: listen (power button), or put the keyboard up when it
+  /// was opened for typing (no microphone at all). The keyboard waits a beat:
+  /// asking before the window has focus shows no keyboard.
+  DateTime _arrivedAt = DateTime(0);
+
+  Future<void> _arrive() async {
+    // A fresh start signals "opened" twice (first frame + resumed): act once,
+    // or the second, finding no typing request left, would turn the mic on.
+    final now = DateTime.now();
+    if (now.difference(_arrivedAt) < const Duration(milliseconds: 1500)) return;
+    _arrivedAt = now;
+    String mode = 'voice';
+    try {
+      mode = await _sheet.invokeMethod<String>('openMode') ?? 'voice';
+    } catch (_) {}
+    if (!mounted) return;
+    // A task from before (the app restarted mid-task) is still running: show it
+    // on the island, stoppable, instead of opening a fresh bar over it.
+    if (await _s.adoptRemoteRun()) {
+      if (!mounted) return;
+      _island = true;
+      if (await _toIsland()) {
+        await _sheet.invokeMethod('toBack');
+        return;
       }
+    }
+    if (!mounted) return;
+    final c = _composer.currentState;
+    if (c == null) return;
+    // Voice starts clean; typing picks up the draft you left (tapping away keeps it).
+    if (mode != 'type') _input.clear();
+    if (mode == 'type') {
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+      if (!mounted) return;
+      _composer.currentState?.focus();
+      SystemChannels.textInput.invokeMethod<void>('TextInput.show');
+    } else if (!c.listening) {
+      c.listen();
     }
   }
 
@@ -105,30 +171,70 @@ class _QuickAssistState extends State<QuickAssist> with WidgetsBindingObserver {
   void _changed() {
     if (!mounted) return;
     setState(() {});
-    if (!_island) return;
-    if (_s.running) {
-      _sheet.invokeMethod('island', {'text': _s.step ?? 'Working…', 'state': 'working'});
-    } else {
-      final last = _s.chat.isNotEmpty ? _s.chat.last : null;
-      final error = last == null || last.role == 'error';
-      _sheet.invokeMethod('island', {'text': _firstLine(last?.text ?? 'Done'), 'state': error ? 'error' : 'done'});
-    }
+    // The reply (and any options) changed size: fit the bar to it.
+    if (_mode == _Mode.reply) _resizeForReply();
+    if (_island) _toIsland();
   }
 
-  static String _firstLine(String s) {
-    final line = s.trim().split('\n').first;
-    return line.length > 70 ? '${line.substring(0, 70)}…' : line;
+  /// The island's state: what it's doing now, the story so far, what's next.
+  Future<bool> _toIsland() async {
+    // Its thinking (the last few notes); the plan goes separately.
+    final log = [for (final l in _s.log.length > 4 ? _s.log.sublist(_s.log.length - 4) : _s.log) '~${l.text}'];
+    if (_s.running) {
+      return await _sheet.invokeMethod<bool>('island', {'text': _s.step ?? 'On it…', 'state': 'working', 'log': log, 'plan': _s.plan}) ?? false;
+    }
+    final last = _s.chat.isNotEmpty ? _s.chat.last : null;
+    final error = last == null || last.role == 'error';
+    final cut = last != null && (error || last.text.contains('step limit'));
+    return await _sheet.invokeMethod<bool>('island', {
+          'text': _firstLine(last?.text ?? 'Done'),
+          'state': error ? 'error' : 'done',
+          'log': [if (last != null && last.role != 'user') last.text],
+          'plan': _s.plan,
+          'canContinue': cut,
+          'choices': _s.choices,
+        }) ??
+        false;
   }
+
+  /// Touched outside the bar (or back): while it works, fold back into the
+  /// island and keep going; only close when nothing is running.
+  Future<void> _outside() async {
+    if (_s.running) {
+      _island = true;
+      final shown = await _toIsland();
+      if (shown) {
+        await _sheet.invokeMethod('size', {'h': _barDp});
+        await _sheet.invokeMethod('toBack');
+        if (mounted) setState(() => _mode = _Mode.bar);
+        return;
+      }
+    }
+    if (!_s.running) _close();
+  }
+
+  /// What fits on the folded island: the first sentence, cut at a word if still long.
+  static String _firstLine(String s) {
+    var line = s.trim().split('\n').first;
+    final end = RegExp(r'[.!?](\s|$)').firstMatch(line);
+    if (end != null) line = line.substring(0, end.start + 1);
+    if (line.length <= 46) return line;
+    final cut = line.substring(0, 46);
+    final space = cut.lastIndexOf(' ');
+    return '${space > 20 ? cut.substring(0, space) : cut}…';
+  }
+
+  /// Hands-free follow-ups since you last touched the bar.
+  int _autoListens = 0;
 
   Future<void> _send(String text, bool spoken) async {
-    _s.send(text, spoken: spoken);
-    setState(() => _mode = _Mode.morph);
-    // Let the bar fold into the little Pasiphae, then hand over to the island.
-    await Future<void>.delayed(const Duration(milliseconds: 420));
+    if (!spoken) _autoListens = 0;
+    // The bar always says how it went: you're usually looking at another app by then.
+    _s.send(text, spoken: spoken, speakReply: true);
+    // The bar is already where the island lives: it becomes the island in place.
     final shown = await _sheet.invokeMethod<bool>('island', {'text': 'On it…', 'state': 'working'}) ?? false;
     if (shown) {
       _island = true;
-      _lines = 1;
       await _sheet.invokeMethod('size', {'h': _barDp});
       await _sheet.invokeMethod('toBack');
       if (mounted) setState(() => _mode = _Mode.bar);
@@ -142,7 +248,18 @@ class _QuickAssistState extends State<QuickAssist> with WidgetsBindingObserver {
   /// Pasiphae finished saying its answer: bring the bar back with the reply,
   /// listening for your response, like a conversation.
   Future<void> _converse() async {
-    if (!mounted || _s.running) return;
+    // Typed: stay out of the way so the screen it opened (your tasks, the chat)
+    // stays in view; the island keeps the answer.
+    if (!mounted || _s.running || !_s.askedAloud) return;
+    // Only listen again when she actually asked you something. Otherwise the
+    // answer stays on the island and the mic stays off (in a room full of
+    // people, listening after every answer would pick up anyone and loop).
+    final last = _s.chat.isNotEmpty ? _s.chat.last : null;
+    final asking = _s.choices.isNotEmpty || (last != null && last.role == 'assistant' && last.text.trim().endsWith('?'));
+    if (!asking) return;
+    // At most two hands-free follow-ups in a row; then it waits for a touch.
+    if (_autoListens >= 2) return;
+    _autoListens++;
     _island = false;
     await _sheet.invokeMethod('front');
     _openReply();
@@ -157,10 +274,30 @@ class _QuickAssistState extends State<QuickAssist> with WidgetsBindingObserver {
     _resizeForReply();
   }
 
-  void _resizeForReply() {
-    final text = _replyText;
-    final lines = (text.length / 38).ceil().clamp(1, 7);
-    _sheet.invokeMethod('size', {'h': _barDp + 46 + lines * 21});
+  /// The bar's height follows what's on it (measured, see [_fit]); nothing to guess.
+  void _resizeForReply() => _lastFit = -1;
+
+  /// Height the window was last asked for (dp).
+  double _lastFit = -1;
+
+  /// Screen height in dp (the window itself is only as tall as the bar).
+  double get _screenDp {
+    // The bar's own view knows only the bar; ask the displays (some report 0 here).
+    for (final d in WidgetsBinding.instance.platformDispatcher.displays) {
+      if (d.size.height > 0 && d.devicePixelRatio > 0) return d.size.height / d.devicePixelRatio;
+    }
+    return 800;
+  }
+
+  /// The content laid out at its natural height: make the glass exactly that tall
+  /// (at least the pill, at most ~70% of the screen; past that the answer scrolls).
+  void _fit(Size natural) {
+    if (!mounted) return;
+    final max = (_screenDp * 0.7).clamp(_barDp.toDouble(), double.infinity);
+    final h = natural.height.clamp(_barDp.toDouble(), max);
+    if ((h - _lastFit).abs() < 2) return;
+    _lastFit = h;
+    _sheet.invokeMethod('size', {'h': h.round()});
   }
 
   String get _replyText {
@@ -175,19 +312,14 @@ class _QuickAssistState extends State<QuickAssist> with WidgetsBindingObserver {
     _sheet.invokeMethod('openApp');
   }
 
-  /// In the bar, long requests wrap onto new lines and the glass grows with them.
-  int _lines = 1;
-  void _fitText() {
-    if (_mode != _Mode.bar) return;
-    final n = (_input.text.length / 30).ceil().clamp(1, 4);
-    if (n == _lines) return;
-    _lines = n;
-    _sheet.invokeMethod('size', {'h': _barDp + (n - 1) * 22});
-  }
+  /// Long requests wrap onto new lines; the measured height grows the glass.
+  void _fitText() {}
 
   void _close() {
     HapticFeedback.selectionClick();
     _island = false;
+    // The engine lives on after the window closes: start fresh next time.
+    setState(() => _mode = _Mode.bar);
     _sheet.invokeMethod('close');
   }
 
@@ -196,23 +328,43 @@ class _QuickAssistState extends State<QuickAssist> with WidgetsBindingObserver {
     final acct = Account.instance;
     final ready = acct.hosted && acct.signedIn && acct.config?.assistant == true;
 
+    // Back never ends a run: same as touching outside.
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _outside();
+      },
+      child: _scaffold(acct, ready),
+    );
+  }
+
+  Widget _scaffold(Account acct, bool ready) {
     return Scaffold(
       backgroundColor: Colors.transparent,
       resizeToAvoidBottomInset: false,
       body: _Glass(
         listening: _listening,
-        child: !ready
-            ? _notReady(acct)
-            : AnimatedSwitcher(
-                duration: const Duration(milliseconds: 260),
-                switchInCurve: Curves.easeOutCubic,
-                transitionBuilder: (child, anim) => FadeTransition(opacity: anim, child: ScaleTransition(scale: Tween(begin: 0.96, end: 1.0).animate(anim), child: child)),
-                child: switch (_mode) {
-                  _Mode.morph => const _Morph(key: ValueKey('morph')),
-                  _Mode.reply => _reply(),
-                  _Mode.bar => _bar(),
-                },
-              ),
+        // Laid out at its natural height (not squeezed into the window), measured,
+        // and the window follows: the glass is always exactly as tall as its content.
+        child: OverflowBox(
+          alignment: Alignment.topCenter,
+          minHeight: 0,
+          maxHeight: double.infinity,
+          child: _SizeReporter(
+            onSize: _fit,
+            child: !ready
+                ? _notReady(acct)
+                : AnimatedSize(
+                    duration: const Duration(milliseconds: 200),
+                    alignment: Alignment.topCenter,
+                    child: switch (_mode) {
+                      _Mode.morph => const SizedBox(key: ValueKey('morph'), height: 64),
+                      _Mode.reply => _reply(),
+                      _Mode.bar => _bar(),
+                    },
+                  ),
+          ),
+        ),
       ),
     );
   }
@@ -224,17 +376,20 @@ class _QuickAssistState extends State<QuickAssist> with WidgetsBindingObserver {
         runningHint: _s.step,
         listenOnStart: listenOnStart,
         bare: true,
-        maxLines: 4,
+        maxLines: 8,
         leading: GestureDetector(onTap: _openApp, child: const LogoMark(size: 30)),
         onSend: _send,
         onStop: _s.stop,
         onListening: (on) => setState(() => _listening = on),
       );
 
-  Widget _bar() => Padding(
+  Widget _bar() => Container(
         key: const ValueKey('bar'),
-        padding: const EdgeInsets.fromLTRB(14, 0, 10, 0),
-        child: Center(child: _composerWidget(listenOnStart: !_s.running)),
+        constraints: BoxConstraints(minHeight: _barDp.toDouble()),
+        padding: const EdgeInsets.fromLTRB(14, 8, 10, 8),
+        alignment: Alignment.center,
+        // Listening (or typing) starts from _arrive, which knows how the bar was opened.
+        child: _composerWidget(listenOnStart: false),
       );
 
   Widget _reply() {
@@ -243,17 +398,21 @@ class _QuickAssistState extends State<QuickAssist> with WidgetsBindingObserver {
       key: const ValueKey('reply'),
       padding: const EdgeInsets.fromLTRB(18, 14, 10, 0),
       child: Column(
+        mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Expanded(
-            child: Row(
+          Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Expanded(
-                child: SingleChildScrollView(
-                  child: Text(
-                    text.isEmpty ? 'Done.' : text,
-                    style: TextStyle(fontSize: 15.5, height: 1.4, color: _s.chat.isNotEmpty && _s.chat.last.role == 'error' ? Orbit.rose : Orbit.ink),
+                // A long answer scrolls inside the glass instead of pushing the rest off.
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(maxHeight: _screenDp * 0.42),
+                  child: SingleChildScrollView(
+                    child: Text(
+                      text.isEmpty ? 'Done.' : text,
+                      style: TextStyle(fontSize: 15.5, height: 1.4, color: _s.chat.isNotEmpty && _s.chat.last.role == 'error' ? Orbit.rose : Orbit.ink),
+                    ),
                   ),
                 ),
               ),
@@ -261,8 +420,20 @@ class _QuickAssistState extends State<QuickAssist> with WidgetsBindingObserver {
               IconCircle(icon: Ic.close, size: 34, tooltip: 'Close', onTap: _close),
             ],
           ),
-          ),
-          Padding(padding: const EdgeInsets.only(bottom: 14), child: _composerWidget(listenOnStart: false)),
+          // It asked you something: tap an answer, say it, or type your own.
+          if (_s.choices.isNotEmpty && !_s.running)
+            Padding(
+              padding: const EdgeInsets.only(top: 8, right: 8),
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final c in _s.choices) _Choice(label: c, onTap: () => _send(c, false)),
+                  _Choice(label: 'Other…', quiet: true, onTap: () => _composer.currentState?.focus()),
+                ],
+              ),
+            ),
+          Padding(padding: const EdgeInsets.only(bottom: 10), child: _composerWidget(listenOnStart: false)),
         ],
       ),
     );
@@ -286,35 +457,58 @@ class _QuickAssistState extends State<QuickAssist> with WidgetsBindingObserver {
       );
 }
 
-/// What you said folding into a little Pasiphae before it floats up.
-class _Morph extends StatelessWidget {
-  const _Morph({super.key});
+/// Reports its child's laid-out size after every layout (the bar's window follows it).
+class _SizeReporter extends SingleChildRenderObjectWidget {
+  const _SizeReporter({required this.onSize, required super.child});
+
+  final ValueChanged<Size> onSize;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) => _RenderSizeReporter(onSize);
+
+  @override
+  void updateRenderObject(BuildContext context, _RenderSizeReporter renderObject) => renderObject.onSize = onSize;
+}
+
+class _RenderSizeReporter extends RenderProxyBox {
+  _RenderSizeReporter(this.onSize);
+
+  ValueChanged<Size> onSize;
+  Size? _last;
+
+  @override
+  void performLayout() {
+    super.performLayout();
+    if (size == _last) return;
+    _last = size;
+    final s = size;
+    WidgetsBinding.instance.addPostFrameCallback((_) => onSize(s));
+  }
+}
+
+/// One of its options, as a button on the glass.
+class _Choice extends StatelessWidget {
+  const _Choice({required this.label, required this.onTap, this.quiet = false});
+
+  final String label;
+  final VoidCallback onTap;
+  final bool quiet;
 
   @override
   Widget build(BuildContext context) {
-    return Center(
-      child: TweenAnimationBuilder<double>(
-        tween: Tween(begin: 1, end: 0),
-        duration: const Duration(milliseconds: 380),
-        curve: Curves.easeInOutCubic,
-        builder: (context, t, _) => Container(
-          // The bar pulls in toward the middle into a pill.
-          width: 190 + t * 160,
-          height: 50,
-          decoration: BoxDecoration(
-            color: const Color(0xF2121217),
-            borderRadius: BorderRadius.circular(25),
-            border: Border.all(color: const Color(0x33FFFFFF)),
-          ),
-          child: const Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              SizedBox(width: 32, height: 32, child: PresenceOrb(state: OrbState.acting, size: 32)),
-              SizedBox(width: 10),
-              Text('On it…', style: TextStyle(color: Orbit.ink, fontSize: 14.5, fontWeight: FontWeight.w500)),
-            ],
-          ),
+    return GestureDetector(
+      onTap: () {
+        HapticFeedback.selectionClick();
+        onTap();
+      },
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+        decoration: BoxDecoration(
+          color: quiet ? const Color(0x14FFFFFF) : const Color(0x2EFFFFFF),
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(color: const Color(0x40FFFFFF)),
         ),
+        child: Text(label, style: TextStyle(color: quiet ? Orbit.inkSoft : Orbit.ink, fontSize: 14, fontWeight: FontWeight.w500)),
       ),
     );
   }
@@ -334,32 +528,14 @@ class _Glass extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return CustomPaint(
-      foregroundPainter: _GlassRim(),
-      child: ClipRRect(
+    // The glass itself (the bent, frosted app behind, the rim light) is drawn
+    // natively under this view, the same as the island. Here: only the glow
+    // that brightens while you talk.
+    return ClipRRect(
         borderRadius: BorderRadius.circular(_r),
         child: Stack(
           fit: StackFit.expand,
           children: [
-            const DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: [Color(0x26FFFFFF), Color(0x08FFFFFF), Color(0x05FFFFFF)],
-                  stops: [0.0, 0.55, 1.0],
-                ),
-              ),
-            ),
-            const DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: RadialGradient(
-                  center: Alignment(-0.85, -1.4),
-                  radius: 0.9,
-                  colors: [Color(0x2EFFFFFF), Color(0x00FFFFFF)],
-                ),
-              ),
-            ),
             AnimatedContainer(
               duration: const Duration(milliseconds: 300),
               decoration: BoxDecoration(
@@ -373,11 +549,11 @@ class _Glass extends StatelessWidget {
             child,
           ],
         ),
-      ),
     );
   }
 }
 
+// ignore: unused_element
 class _GlassRim extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {

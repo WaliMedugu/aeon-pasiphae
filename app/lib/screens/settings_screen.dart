@@ -1,4 +1,4 @@
-import 'package:audioplayers/audioplayers.dart';
+﻿import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/material.dart';
 
 import '../account.dart';
@@ -8,6 +8,9 @@ import '../ui/theme.dart';
 import '../ui/widgets.dart';
 import 'pair_sheet.dart';
 import '../ui/icons.dart';
+
+/// Shows the "Hey Pasiphae" row; keep in step with WakeWordService.ENABLED.
+const _wakeWordReady = true;
 
 /// Relay, connected Claude apps, what Claude knows about you, USB control.
 class SettingsScreen extends StatefulWidget {
@@ -114,30 +117,32 @@ class _SettingsScreenState extends State<SettingsScreen> {
               },
             ),
           ),
-          const SizedBox(height: 10),
-          GlassCard(
-            padding: const EdgeInsets.fromLTRB(16, 6, 12, 6),
-            child: OrbitRow(
-              icon: Ic.mic,
-              title: '“Hey Pasiphae”',
-              subtitle: 'Say it to open the glass bar. Listens on this phone only, while the screen is on or it’s charging. Shows the mic dot and a quiet notification.',
-              trailing: Switch(
-                value: s?.wakeWord == true,
-                onChanged: (on) async {
-                  if (on && !await Voice.instance.init()) return; // needs the microphone
-                  await widget.api.setWakeWord(on);
-                  widget.onChanged();
-                },
+          if (_wakeWordReady) ...[
+            const SizedBox(height: 10),
+            GlassCard(
+              padding: const EdgeInsets.fromLTRB(16, 6, 12, 6),
+              child: OrbitRow(
+                icon: Ic.mic,
+                title: '“Hey Pasiphae”',
+                subtitle: 'Say it to open the glass bar. Listens on this phone only, while it’s unlocked: for 10 minutes after you wake it, or all the time on the charger. Rests in Battery Saver and under 20%.',
+                trailing: Switch(
+                  value: s?.wakeWord == true,
+                  onChanged: (on) async {
+                    if (on && !await Voice.instance.init()) return; // needs the microphone
+                    await widget.api.setWakeWord(on);
+                    widget.onChanged();
+                  },
+                ),
               ),
             ),
-          ),
+          ],
           const SizedBox(height: 10),
           GlassCard(
             padding: const EdgeInsets.fromLTRB(16, 12, 12, 12),
             child: Row(
               children: [
                 const Expanded(child: Text('Speaking speed', style: TextStyle(color: Orbit.ink, fontSize: 15.5, fontWeight: FontWeight.w500))),
-                for (final r in const [1.0, 1.15, 1.3])
+                for (final r in const [1.0, 1.1, 1.2])
                   Padding(
                     padding: const EdgeInsets.only(left: 6),
                     child: ChoiceChip(
@@ -149,6 +154,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ],
             ),
           ),
+          const SizedBox(height: 10),
+          _StepsCard(onChanged: () => setState(() {})),
         ],
         SectionLabel(Account.instance.hosted ? 'Connection' : 'Relay'),
         GlassCard(
@@ -344,7 +351,6 @@ class _VoicePickerState extends State<VoicePicker> {
     setState(() => _loading = null);
     if (audio != null) {
       await _player.play(BytesSource(audio, mimeType: 'audio/mpeg'));
-      await _player.setPlaybackRate(Account.instance.speechRate);
     }
   }
 
@@ -379,6 +385,49 @@ class _VoicePickerState extends State<VoicePicker> {
                   ),
               ],
             ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// How many rounds of actions the assistant may take for one request before it
+/// checks back ("Say continue to carry on"). Higher = longer jobs, more usage.
+class _StepsCard extends StatelessWidget {
+  const _StepsCard({required this.onChanged});
+  final VoidCallback onChanged;
+
+  static const _stops = [10, 25, 50, 100, 200, 500];
+
+  @override
+  Widget build(BuildContext context) {
+    final now = Account.instance.maxSteps;
+    var i = _stops.indexWhere((s) => s >= now);
+    if (i < 0) i = _stops.length - 1;
+    return GlassCard(
+      padding: const EdgeInsets.fromLTRB(16, 12, 12, 4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Expanded(child: Text('Steps per task', style: TextStyle(color: Orbit.ink, fontSize: 15.5, fontWeight: FontWeight.w500))),
+              Text('${_stops[i]}${_stops[i] == Account.defaultMaxSteps ? ' (default)' : ''}', style: const TextStyle(color: Orbit.inkSoft, fontSize: 14)),
+            ],
+          ),
+          const SizedBox(height: 2),
+          const Text('How far she goes on one request before checking back. Big jobs like finding clients need more.', style: TextStyle(color: Orbit.inkSoft, fontSize: 12.5)),
+          Slider(
+            value: i.toDouble(),
+            min: 0,
+            max: (_stops.length - 1).toDouble(),
+            divisions: _stops.length - 1,
+            label: '${_stops[i]}',
+            onChanged: (v) {
+              Account.instance.maxSteps = _stops[v.round()];
+              onChanged();
+            },
           ),
         ],
       ),

@@ -1,2 +1,5 @@
 # Built APKs (rebuild with: cd app && flutter build apk --release)
 dist/*.apk
+
+# Built Windows app (rebuild with: cd pc && dotnet publish -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -o ../dist/pc)
+dist/pc/

@@ -27,8 +27,15 @@ class StatusNotifier(private val context: Context) {
         )
     }
 
+    private var shown: String? = null
+
     fun update(detail: String) {
         val paused = Core.config.paused
+        // Re-posting an unchanged notification still wakes the status bar and
+        // the launcher; only post when something visible changed.
+        val key = "$paused|$detail"
+        if (key == shown) return
+        shown = key
         val toggle = PendingIntent.getBroadcast(
             context, 1,
             Intent(context, KillReceiver::class.java).setAction(if (paused) ACTION_RESUME else ACTION_PAUSE),
@@ -58,11 +65,12 @@ class StatusNotifier(private val context: Context) {
         try {
             nm.notify(ID, n)
         } catch (e: SecurityException) {
-            // Notification permission not granted yet.
+            // Notification permission not granted yet; try again next time.
+            shown = null
         }
     }
 
-    fun clear() = nm.cancel(ID)
+    fun clear() { nm.cancel(ID); shown = null }
 
     class KillReceiver : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {

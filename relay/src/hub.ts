@@ -32,13 +32,15 @@ export class PhoneHub extends DurableObject<Env> {
 
   async fetch(request: Request): Promise<Response> {
     if (request.headers.get("Upgrade") !== "websocket") return new Response("Expected WebSocket", { status: 426 });
-    const device = await this.device();
-    if (!device) return new Response("No phone paired", { status: 403 });
+    // ?device=<id> is a linked computer; without it, the phone.
+    const dev = new URL(request.url).searchParams.get("device") || PHONE;
+    const device = await this.deviceById(dev);
+    if (!device) return new Response(dev === PHONE ? "No phone paired" : "This computer isn't linked", { status: 403 });
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
     const nonce = randomHex(24);
-    this.ctx.acceptWebSocket(server, ["phone"]);
-    server.serializeAttachment({ authed: false, nonce, at: Date.now() } satisfies Attachment);
+    this.ctx.acceptWebSocket(server, [tag(dev)]);
+    server.serializeAttachment({ authed: false, nonce, at: Date.now(), dev } satisfies Attachment);
     server.send(JSON.stringify({ type: "challenge", nonce }));
     return new Response(null, { status: 101, webSocket: client });
   }
@@ -53,21 +55,33 @@ export class PhoneHub extends DurableObject<Env> {
     const att = ws.deserializeAttachment() as Attachment;
 
     if (!att.authed) {
-      const device = await this.device();
+      const dev = att.dev ?? PHONE;
+      const device = await this.deviceById(dev);
       const ok = msg.type === "auth" && device && (await verifyDeviceSignature(device.publicKey, att.nonce, String(msg.sig ?? "")));
       if (!ok) {
         ws.close(4001, "authentication failed");
         return;
       }
-      // One phone, one live connection: drop any older socket.
-      for (const other of this.ctx.getWebSockets("phone")) {
+      // One device, one live connection: drop any older socket of the same device.
+      for (const other of this.ctx.getWebSockets(tag(dev))) {
         if (other !== ws && (other.deserializeAttachment() as Attachment).authed) other.close(4000, "replaced");
       }
       ws.serializeAttachment({ ...att, authed: true, at: Date.now() } satisfies Attachment);
-      await this.ctx.storage.put("lastSeen", Date.now());
+      await this.ctx.storage.put(seenKey(dev), Date.now());
       ws.send(JSON.stringify({ type: "ready" }));
-      for (const a of await this.openApprovals()) ws.send(JSON.stringify(approvalMessage(a)));
+      // Sign-ins and "link this computer" are approved on the phone only.
+      if (dev === PHONE) for (const a of await this.openApprovals()) ws.send(JSON.stringify(approvalMessage(a)));
       return;
+    }
+
+    // A computer may answer tool calls, and ask the phone a yes/no question
+    // ("Let Pasiphae click Send in Outlook?"). Sign-ins and access stay with the phone.
+    if ((att.dev ?? PHONE) !== PHONE) {
+      if (msg.type === "ask") {
+        await this.askPhone(ws, att.dev!, String(msg.id ?? ""), String(msg.title ?? ""), String(msg.detail ?? ""));
+        return;
+      }
+      if (msg.type !== "result") return;
     }
 
     switch (msg.type) {
@@ -86,6 +100,12 @@ export class PhoneHub extends DurableObject<Env> {
         const key = `approval:${msg.id}`;
         const a = await this.ctx.storage.get<Approval>(key);
         if (a && a.state === "pending") {
+          if (a.ask) {
+            // A computer's question: hand the answer straight back to it.
+            await this.ctx.storage.delete(key);
+            this.socketFor(a.ask.dev)?.send(JSON.stringify({ type: "ask_result", id: a.ask.id, approved: !!msg.approved }));
+            break;
+          }
           a.state = msg.approved ? "approved" : "denied";
           await this.ctx.storage.put(key, a);
         }
@@ -117,7 +137,8 @@ export class PhoneHub extends DurableObject<Env> {
   }
 
   async webSocketClose(ws: WebSocket, code: number): Promise<void> {
-    if ((ws.deserializeAttachment() as Attachment | null)?.authed) await this.ctx.storage.put("lastSeen", Date.now());
+    const att = ws.deserializeAttachment() as Attachment | null;
+    if (att?.authed) await this.ctx.storage.put(seenKey(att.dev ?? PHONE), Date.now());
     try {
       ws.close(code, "closing");
     } catch {
@@ -130,6 +151,104 @@ export class PhoneHub extends DurableObject<Env> {
       .getWebSockets("phone")
       .filter((ws) => (ws.deserializeAttachment() as Attachment | null)?.authed);
     return live.at(-1) ?? null;
+  }
+
+  private socketFor(dev: string): WebSocket | null {
+    if (dev === PHONE) return this.phone();
+    const live = this.ctx.getWebSockets(tag(dev)).filter((ws) => (ws.deserializeAttachment() as Attachment | null)?.authed);
+    return live.at(-1) ?? null;
+  }
+
+  // ── linked computers ────────────────────────────────────────────────────
+
+  private async deviceById(dev: string): Promise<Device | undefined> {
+    return dev === PHONE ? this.device() : this.ctx.storage.get<Device>(`pc:${dev}`);
+  }
+
+  /** Linked computers, most recently linked first. */
+  async computers(): Promise<Computer[]> {
+    const all = await this.ctx.storage.list<Device>({ prefix: "pc:" });
+    const out: (Computer & { pairedAt: number })[] = [];
+    for (const [key, d] of all) {
+      const id = key.slice(3);
+      out.push({ id, name: d.name, online: !!this.socketFor(id), lastSeen: await this.ctx.storage.get<number>(seenKey(id)), pairedAt: d.pairedAt });
+    }
+    return out.sort((a, b) => b.pairedAt - a.pairedAt).map(({ pairedAt: _p, ...c }) => c);
+  }
+
+  /**
+   * Which computer a pc_* call means: by name if given, else the only one, else
+   * the only one online. Returns an error for the model if it can't tell.
+   */
+  async pickComputer(name?: string): Promise<Computer | { error: string }> {
+    const list = await this.computers();
+    if (list.length === 0) return { error: "NO_PC: no computer is linked. The user links one by running Pasiphae on that PC." };
+    if (name) {
+      const want = name.trim().toLowerCase();
+      const hit = list.find((c) => c.name.toLowerCase() === want) ?? list.find((c) => c.name.toLowerCase().includes(want));
+      return hit ?? { error: `NO_PC: no linked computer is called "${name}". Linked: ${list.map((c) => c.name).join(", ")}.` };
+    }
+    if (list.length === 1) return list[0];
+    const online = list.filter((c) => c.online);
+    if (online.length === 1) return online[0];
+    return { error: `WHICH_PC: say which computer with "pc". Linked: ${list.map((c) => `${c.name}${c.online ? " (online)" : ""}`).join(", ")}.` };
+  }
+
+  /** "Link this computer": the phone shows the same number and you approve there. */
+  async startPcLink(publicKey: string, name: string): Promise<{ id: string; code: string; online: boolean }> {
+    if (!(await this.device())) throw new Error("Sign in to Pasiphae on your phone first, then link this computer.");
+    if ((await this.openApprovals()).length >= 3) throw new Error("Too many pending requests for this phone. Try again in a few minutes.");
+    if ((await this.ctx.storage.list({ prefix: "pc:" })).size >= MAX_COMPUTERS) throw new Error(`You can link up to ${MAX_COMPUTERS} computers. Unlink one first.`);
+    const id = randomHex(16);
+    const code = String(10 + Math.floor(Math.random() * 90));
+    const a: Approval = { id, client: name, redirectHost: "computer", code, state: "pending", createdAt: Date.now(), pc: { id: randomHex(8), publicKey, name } };
+    await this.ctx.storage.put(`approval:${id}`, a);
+    this.phone()?.send(JSON.stringify(approvalMessage(a)));
+    return { id, code, online: !!this.phone() };
+  }
+
+  /** Polled by the computer. Once the phone approves, the computer is linked. */
+  async finishPcLink(id: string): Promise<{ state: "pending" | "expired" | "denied" } | { state: "linked"; device: string }> {
+    const taken = await this.takeApproval(id);
+    if (taken.kind === "pending") return { state: "pending" };
+    if (taken.kind === "missing" || !taken.approval.pc) return { state: "expired" };
+    if (taken.approval.state !== "approved") return { state: "denied" };
+    const pc = taken.approval.pc;
+    await this.ctx.storage.put(`pc:${pc.id}`, { publicKey: pc.publicKey, name: pc.name, pairedAt: Date.now() } satisfies Device);
+    return { state: "linked", device: pc.id };
+  }
+
+  /**
+   * A computer wants the user's OK for something. People carry their phone, not
+   * their PC's screen, in their hand: the question goes to the phone. If the
+   * phone isn't reachable the computer is told so, and asks on its own screen.
+   */
+  private async askPhone(pc: WebSocket, dev: string, askId: string, title: string, detail: string): Promise<void> {
+    const phone = this.phone();
+    if (!phone || !askId || (await this.openApprovals()).length >= 6) {
+      pc.send(JSON.stringify({ type: "ask_result", id: askId, approved: false, unreachable: true }));
+      return;
+    }
+    const name = (await this.ctx.storage.get<Device>(`pc:${dev}`))?.name ?? "your computer";
+    const id = randomHex(16);
+    const a: Approval = {
+      id, client: name, redirectHost: "computer", state: "pending", createdAt: Date.now(),
+      ask: { dev, id: askId, title: title.slice(0, 160), detail: `On ${name}.\n\n${detail}`.slice(0, 900) },
+    };
+    await this.ctx.storage.put(`approval:${id}`, a);
+    phone.send(JSON.stringify(approvalMessage(a)));
+  }
+
+  /** Checks a linked computer's signature; returns the account's email ("" if unknown), or null if it doesn't check out. */
+  async verifyComputer(dev: string, message: string, sig: string): Promise<string | null> {
+    const pc = await this.ctx.storage.get<Device>(`pc:${dev}`);
+    if (!pc || !(await verifyDeviceSignature(pc.publicKey, message, sig))) return null;
+    return (await this.ctx.storage.get<string>("email")) ?? "";
+  }
+
+  async unlinkComputer(id: string): Promise<void> {
+    await this.ctx.storage.delete([`pc:${id}`, seenKey(id)]);
+    for (const ws of this.ctx.getWebSockets(tag(id))) ws.close(4002, "unlinked");
   }
 
   // ── pairing ─────────────────────────────────────────────────────────────
@@ -168,6 +287,34 @@ export class PhoneHub extends DurableObject<Env> {
     this.stopped.delete(id);
   }
 
+  // ── A run in progress, saved as it goes. If the Worker dies mid-run (the app
+  // went away and the platform cut it off), this is what's left: the next
+  // request reads it, so "continue" knows where things stopped.
+
+  async saveProgress(id: string, message: string, did: string[]): Promise<void> {
+    await this.ctx.storage.put("progress", { id, message, did, at: Date.now() });
+  }
+
+  async clearProgress(id: string): Promise<void> {
+    const p = await this.ctx.storage.get<{ id: string }>("progress");
+    if (p?.id === id) await this.ctx.storage.delete("progress");
+  }
+
+  /** The run in progress right now (a step within [freshMs]), without taking it. */
+  async activeRun(freshMs: number): Promise<{ id: string; message: string; did: string[] } | null> {
+    const p = await this.ctx.storage.get<{ id: string; message: string; did: string[]; at: number }>("progress");
+    if (!p || Date.now() - p.at > freshMs || this.stopped.has(p.id)) return null;
+    return { id: p.id, message: p.message, did: p.did };
+  }
+
+  /** A run that went quiet (no step for [staleMs]) and never finished, handed over once. */
+  async takeProgress(staleMs: number): Promise<{ message: string; did: string[]; at: number } | null> {
+    const p = await this.ctx.storage.get<{ id: string; message: string; did: string[]; at: number }>("progress");
+    if (!p || Date.now() - p.at < staleMs) return null;
+    await this.ctx.storage.delete("progress");
+    return p;
+  }
+
   /** The app went away mid-run: hand the answer to the phone as a notification. */
   deliverReply(text: string): boolean {
     const ws = this.phone();
@@ -191,18 +338,49 @@ export class PhoneHub extends DurableObject<Env> {
   }
 
   /** A spoken answer waiting to be fetched (one use, a couple of minutes). */
-  private speech = new Map<string, { text: string; voice: string; at: number }>();
+  private speech = new Map<string, { text: string; voice: string; rate: number; at: number }>();
 
-  putSpeech(id: string, text: string, voice: string): void {
+  putSpeech(id: string, text: string, voice: string, rate = 1): void {
     const now = Date.now();
     for (const [k, v] of this.speech) if (now - v.at > 120_000) this.speech.delete(k);
-    this.speech.set(id, { text, voice, at: now });
+    this.speech.set(id, { text, voice, rate, at: now });
   }
 
-  takeSpeech(id: string): { text: string; voice: string } | null {
+  // ── Profile: the long memory of who the user is (people, projects, how to help).
+  // Kept here, not on the phone, so it has room for everything, works while the
+  // phone is offline, and is shared by the assistant and every Claude connector.
+
+  async profile(): Promise<string[]> {
+    return (await this.ctx.storage.get<string[]>("profile")) ?? [];
+  }
+
+  /** Adds one note per line; exact repeats are skipped. Returns how many were added. */
+  async addProfile(text: string): Promise<number> {
+    const list = await this.profile();
+    let added = 0;
+    for (const raw of text.split("\n")) {
+      const note = raw.trim().slice(0, PROFILE_NOTE_MAX);
+      if (!note || list.includes(note)) continue;
+      if (list.length >= PROFILE_MAX) throw new Error(`The profile is full (${PROFILE_MAX} notes). Remove some first.`);
+      list.push(note);
+      added++;
+    }
+    if (added) await this.ctx.storage.put("profile", list);
+    return added;
+  }
+
+  async removeProfile(index: number): Promise<string | null> {
+    const list = await this.profile();
+    if (!Number.isInteger(index) || index < 0 || index >= list.length) return null;
+    const [gone] = list.splice(index, 1);
+    await this.ctx.storage.put("profile", list);
+    return gone;
+  }
+
+  takeSpeech(id: string): { text: string; voice: string; rate: number } | null {
     const s = this.speech.get(id);
     this.speech.delete(id);
-    return s && Date.now() - s.at < 120_000 ? { text: s.text, voice: s.voice } : null;
+    return s && Date.now() - s.at < 120_000 ? { text: s.text, voice: s.voice, rate: s.rate } : null;
   }
 
   async chatClear(): Promise<void> {
@@ -235,8 +413,12 @@ export class PhoneHub extends DurableObject<Env> {
    * (a long batch), the caller gets `running` and can fetch the result later with
    * `result(id)`; the work is never re-sent, so it never runs twice.
    */
-  async run(tool: string, args: unknown, waitMs = 50_000): Promise<RunOutcome> {
-    const ws = this.phone();
+  async run(tool: string, args: unknown, waitMs = 50_000, dev: string = PHONE): Promise<RunOutcome> {
+    const ws = this.socketFor(dev);
+    if (!ws && dev !== PHONE) {
+      const seen = await this.ctx.storage.get<number>(seenKey(dev));
+      return { kind: "offline", message: `That computer isn't connected (${seen ? `last seen ${new Date(seen).toISOString()}` : "never connected"}).` };
+    }
     if (!ws) {
       const s = await this.status();
       const seen = s.lastSeen ? `last seen ${new Date(s.lastSeen).toISOString()}` : "never connected";
@@ -305,13 +487,41 @@ export class PhoneHub extends DurableObject<Env> {
 const APPROVAL_TTL_MS = 5 * 60_000;
 
 function approvalMessage(a: Approval) {
-  return { type: "approval", id: a.id, client: a.client, redirect_host: a.redirectHost, created_at: a.createdAt, code: a.code };
+  const base = { type: "approval", id: a.id, client: a.client, redirect_host: a.redirectHost, created_at: a.createdAt, code: a.code };
+  if (a.ask) return { ...base, title: a.ask.title, detail: a.ask.detail, kind: "action" };
+  if (!a.pc) return base;
+  // Newer apps show these words; older ones fall back to the sign-in wording.
+  return {
+    ...base,
+    title: `Link the computer “${a.pc.name}”?`,
+    detail:
+      `Number on the computer: ${a.code}. Only approve if it matches.\n\n` +
+      "Pasiphae will be able to see and use that computer for you, with its own safety rules. Only approve if you just started linking it.",
+  };
+}
+
+/** The phone's device id. Computers get random ids. */
+const PHONE = "phone";
+const MAX_COMPUTERS = 5;
+/** About 60 KB at most: room for a whole life, still cheap once cached. */
+const PROFILE_MAX = 300;
+const PROFILE_NOTE_MAX = 400;
+const tag = (dev: string) => (dev === PHONE ? "phone" : `pc:${dev}`);
+const seenKey = (dev: string) => (dev === PHONE ? "lastSeen" : `seen:${dev}`);
+
+export interface Computer {
+  id: string;
+  name: string;
+  online: boolean;
+  lastSeen?: number;
 }
 
 interface Attachment {
   authed: boolean;
   nonce: string;
   at: number;
+  /** Which device this socket is: "phone" (default) or a computer's id. */
+  dev?: string;
 }
 
 interface Device {
@@ -322,7 +532,12 @@ interface Device {
 
 export interface Approval {
   id: string;
-  authRequest: AuthRequest;
+  /** Present for app sign-ins (OAuth); absent for "link this computer". */
+  authRequest?: AuthRequest;
+  /** Present for a computer's yes/no question (the answer goes back to that computer). */
+  ask?: { dev: string; id: string; title: string; detail: string };
+  /** Present for "link this computer". */
+  pc?: { id: string; publicKey: string; name: string };
   client: string;
   redirectHost: string;
   /** Number shown on the sign-in page and on the phone: they must match. */

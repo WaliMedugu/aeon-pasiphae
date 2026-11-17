@@ -1,6 +1,6 @@
 import type { OAuthProviderOptions } from "@cloudflare/workers-oauth-provider";
 import { bearer, indexEmail, userFromToken, userIdForEmail } from "./accounts";
-import { handleAssistant, handleForget, handleStop } from "./assistant";
+import { handleActive, handleAssistant, handleForget, handleStop } from "./assistant";
 import { handleSpeak, handleSpeechById, handleVoice } from "./voice";
 import { randomHex, safeEqual } from "./crypto";
 import { hub, isAllowedRedirect, isHosted, OWNER, type Env } from "./env";
@@ -47,9 +47,14 @@ export async function handlePhoneRoutes(request: Request, env: Env, ctx: Executi
   const path = url.pathname;
   if (path === "/phone") return hub(env, url.searchParams.get("uid") || OWNER).fetch(request);
   if (path === "/device/pair" && request.method === "POST") return pair(request, env);
+  if (path === "/pc/link" && request.method === "POST") return pcLink(request, env);
+  if (path === "/pc/link/status" && request.method === "GET") return pcLinkStatus(url, env);
+  if (path === "/pc/list" && request.method === "GET") return pcList(request, env);
+  if (path === "/pc/unlink" && request.method === "POST") return pcUnlink(request, env);
   if (path === "/config" && request.method === "GET") return config(url, env);
   if (path === "/assistant" && request.method === "POST") return handleAssistant(request, env, ctx);
   if (path === "/assistant/stop" && request.method === "POST") return handleStop(request, env);
+  if (path === "/assistant/active" && request.method === "GET") return handleActive(request, env);
   if (path === "/assistant/forget" && request.method === "POST") return handleForget(request, env);
   if (path === "/voice") return handleVoice(request, env);
   if (path === "/speak" && request.method === "POST") return handleSpeak(request, env);
@@ -119,6 +124,54 @@ async function pair(request: Request, env: Env): Promise<Response> {
   return jsonRes({ ok: true, user_id: OWNER });
 }
 
+/**
+ * Link a computer to an account. The computer never signs in: it names the
+ * account by email, shows a two-digit number, and the phone must approve the
+ * same number. The relay stores only the computer's public key.
+ */
+async function pcLink(request: Request, env: Env): Promise<Response> {
+  let body: any;
+  try {
+    body = await request.json();
+  } catch {
+    return jsonRes({ error: "Send JSON." }, 400);
+  }
+  if (typeof body.public_key !== "string" || body.public_key.length < 80) return jsonRes({ error: "Missing public key." }, 400);
+  const name = String(body.name ?? "Windows PC").replace(/[^\w .()'-]/g, "").trim().slice(0, 40) || "Windows PC";
+  const email = String(body.email ?? "").trim().toLowerCase();
+  const userId = isHosted(env) ? (email ? await userIdForEmail(env, email) : null) : OWNER;
+  if (!userId) return jsonRes({ error: "No phone is signed in to Pasiphae with that email. Check the email you use in the app." }, 404);
+  try {
+    const r = await hub(env, userId).startPcLink(body.public_key, name);
+    return jsonRes({ link: r.id, user: userId, code: r.code, online: r.online });
+  } catch (e) {
+    return jsonRes({ error: String((e as Error).message ?? e) }, 429);
+  }
+}
+
+async function pcLinkStatus(url: URL, env: Env): Promise<Response> {
+  return jsonRes(await hub(env, url.searchParams.get("u") || OWNER).finishPcLink(url.searchParams.get("id") ?? ""));
+}
+
+/** The app's list of linked computers (signed-in app only). */
+async function pcList(request: Request, env: Env): Promise<Response> {
+  const user = await userFromToken(env, bearer(request));
+  if (!user) return jsonRes({ error: "Sign in again." }, 401);
+  return jsonRes({ computers: await hub(env, user.id).computers() });
+}
+
+async function pcUnlink(request: Request, env: Env): Promise<Response> {
+  const user = await userFromToken(env, bearer(request));
+  if (!user) return jsonRes({ error: "Sign in again." }, 401);
+  let id = "";
+  try {
+    id = String(((await request.json()) as { id?: unknown }).id ?? "");
+  } catch {}
+  if (!/^[0-9a-f]{16}$/.test(id)) return jsonRes({ error: "Which computer?" }, 400);
+  await hub(env, user.id).unlinkComputer(id);
+  return jsonRes({ ok: true });
+}
+
 async function authorize(request: Request, env: Env): Promise<Response> {
   let authRequest;
   try {
@@ -182,6 +235,7 @@ async function authorizeStatus(url: URL, env: Env): Promise<Response> {
   if (taken.kind === "pending") return jsonRes({ state: "pending", online: taken.online });
   if (taken.kind === "missing") return jsonRes({ state: "expired" });
   const a = taken.approval;
+  if (!a.authRequest) return jsonRes({ state: "expired" });
   if (a.state === "denied") {
     const r = new URL(a.authRequest.redirectUri);
     r.searchParams.set("error", "access_denied");

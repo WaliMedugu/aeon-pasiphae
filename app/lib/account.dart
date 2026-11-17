@@ -84,7 +84,28 @@ class AssistantRun extends AssistantEvent {
 }
 
 class AssistantStep extends AssistantEvent {
-  const AssistantStep(this.text);
+  const AssistantStep(this.text, [this.plan = const []]);
+  final String text;
+
+  /// What this batch is about to do, one line per action.
+  final List<String> plan;
+}
+
+/// It asked a question: tap options to show with it (plus your own "Other").
+class AssistantChoices extends AssistantEvent {
+  const AssistantChoices(this.options);
+  final List<String> options;
+}
+
+/// Its plan for a long job, a few plain lines (none for short tasks).
+class AssistantPlan extends AssistantEvent {
+  const AssistantPlan(this.steps);
+  final List<String> steps;
+}
+
+/// The model's own note between actions (what it's thinking / about to do).
+class AssistantThought extends AssistantEvent {
+  const AssistantThought(this.text);
   final String text;
 }
 
@@ -123,12 +144,26 @@ class Account {
   String get relay => config?.relay ?? _prefs?.getString('relay') ?? defaultRelay;
 
   /// Accounts are usable right now (server has them, and the client is set up).
-  bool get hosted => config?.hosted == true && _supabaseReady;
+  bool get hosted => config?.hosted == true && (_supabaseReady || onPc);
 
   GoTrueClient? get _auth => _supabaseReady ? Supabase.instance.client.auth : null;
   Session? get session => _auth?.currentSession;
-  bool get signedIn => session != null;
-  String? get email => session?.user.email;
+  bool get signedIn => onPc ? _pcLinked : session != null;
+  String? get email => onPc ? _pcEmail : session?.user.email;
+
+  // On a PC there's no Google sign-in: being linked (approved on your phone) is
+  // being signed in, and the engine's key stands in for a session.
+  bool _pcLinked = false;
+  String? _pcEmail;
+
+  /// Windows: keep in step with the engine (called as the app polls it).
+  void adoptPc(CoreStatus s) {
+    final linked = s.accountLinked || (s.paired && s.userId != null);
+    if (linked == _pcLinked && s.email == _pcEmail) return;
+    _pcLinked = linked;
+    _pcEmail = s.email;
+    _changes.add(null);
+  }
 
   /// From Google: display name and profile photo.
   String? get name {
@@ -184,14 +219,14 @@ class Account {
 
   Future<void> _startSupabase() async {
     final c = config;
-    if (_supabaseReady || c == null || !c.hosted || c.supabaseUrl == null || c.supabaseKey == null) return;
+    if (onPc || _supabaseReady || c == null || !c.hosted || c.supabaseUrl == null || c.supabaseKey == null) return;
     await Supabase.initialize(url: c.supabaseUrl!, publishableKey: c.supabaseKey!);
     _supabaseReady = true;
     Supabase.instance.client.auth.onAuthStateChange.listen((_) => _changes.add(null));
   }
 
   /// Google sign-in is offered when the server has a Google client set up.
-  bool get google => hosted && config?.googleClientId != null;
+  bool get google => !onPc && hosted && config?.googleClientId != null;
 
   bool _googleReady = false;
 
@@ -228,6 +263,13 @@ class Account {
   Future<String?> accessToken() => _token();
 
   Future<String?> _token() async {
+    if (onPc) {
+      try {
+        return await const CoreApi().deviceToken();
+      } catch (_) {
+        return null;
+      }
+    }
     final s = session;
     if (s == null) return null;
     final exp = s.expiresAt;
@@ -250,7 +292,7 @@ class Account {
   Stream<AssistantEvent> ask(List<ChatTurn> history, {String surface = 'app', bool speak = false}) async* {
     final token = await _token();
     if (token == null) {
-      yield const AssistantError('Sign in to use the assistant.');
+      yield AssistantError(onPc ? 'Link this computer first (Profile).' : 'Sign in to use the assistant.');
       return;
     }
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 10);
@@ -262,7 +304,7 @@ class Account {
       // The server keeps the conversation (shared with the power-button bar);
       // send only what's new.
       final last = history.lastWhere((t) => t.role == 'user', orElse: () => const ChatTurn('user', ''));
-      req.add(utf8.encode(jsonEncode({'message': last.text, 'surface': surface, if (speak) 'speak': true, if (speak) 'voice': voiceName})));
+      req.add(utf8.encode(jsonEncode({'message': last.text, 'surface': onPc && surface == 'app' ? 'pc' : surface, 'max_steps': maxSteps, if (speak) 'speak': true, if (speak) 'voice': voiceName, if (speak) 'rate': speechRate})));
       final res = await req.close();
       if (res.statusCode != 200) {
         final body = await utf8.decodeStream(res);
@@ -278,7 +320,10 @@ class Account {
       // Server-sent events: "event: x" + "data: {...}", blank line ends one.
       String? event;
       final data = StringBuffer();
-      await for (final line in res.transform(utf8.decoder).transform(const LineSplitter())) {
+      // The server pings every 15 s, even mid-step. A minute of silence means
+      // the connection is dead: say so instead of spinning forever.
+      final lines = res.transform(utf8.decoder).transform(const LineSplitter()).timeout(const Duration(seconds: 60));
+      await for (final line in lines) {
         if (line.isEmpty) {
           final e = parseEvent(event, data.toString());
           if (e != null) yield e;
@@ -293,7 +338,9 @@ class Account {
     } on SocketException {
       yield const AssistantError('No connection. Check your internet and try again.');
     } on HttpException {
-      yield const AssistantError('The connection dropped. Try again.');
+      yield const AssistantError('The connection dropped. Say "continue" to pick up.');
+    } on TimeoutException {
+      yield const AssistantError('Lost touch with Pasiphae. Say "continue" to pick up.');
     } finally {
       client.close(force: true);
     }
@@ -327,7 +374,10 @@ class Account {
     }
     return switch (event) {
       'run' => AssistantRun('${j['id'] ?? ''}'),
-      'step' => AssistantStep('${j['text'] ?? ''}'),
+      'step' => AssistantStep('${j['text'] ?? ''}', [for (final p in (j['plan'] as List? ?? const [])) '$p']),
+      'thought' => AssistantThought('${j['text'] ?? ''}'),
+      'choices' => AssistantChoices([for (final s in (j['options'] as List? ?? const [])) '$s']),
+      'plan' => AssistantPlan([for (final s in (j['steps'] as List? ?? const [])) '$s']),
       'reply' => AssistantReply('${j['text'] ?? ''}', j['speech'] as String?),
       'error' => AssistantError('${j['message'] ?? 'Something went wrong.'}'),
       'done' => AssistantDone((j['used'] as num?)?.toInt() ?? 0, (j['limit'] as num?)?.toInt() ?? 0),
@@ -354,6 +404,26 @@ class Account {
   Future<void> refreshPrefs() async => _prefs?.reload();
 
   /// Stop a run on the server (it otherwise finishes even if the app closes).
+  /// A task still running on the server (started before the app restarted):
+  /// {id, asked, step}, or null when nothing is running.
+  Future<Map<String, dynamic>?> activeRun() async {
+    final token = await _token();
+    if (token == null) return null;
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 6);
+    try {
+      final req = await client.getUrl(Uri.parse('$relay/assistant/active'));
+      req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
+      final res = await req.close().timeout(const Duration(seconds: 8));
+      if (res.statusCode != 200) return null;
+      final j = jsonDecode(await utf8.decodeStream(res)) as Map<String, dynamic>;
+      return j['id'] == null ? null : j;
+    } catch (_) {
+      return null;
+    } finally {
+      client.close();
+    }
+  }
+
   Future<void> stopRun(String id) async {
     final token = await _token();
     if (token == null) return;
@@ -373,8 +443,16 @@ class Account {
 
   /// Pasiphae's voice (Deepgram Aura-2 "luna"): MP3 of [text], or null.
   /// How fast Pasiphae talks (pitch stays the same).
-  double get speechRate => _prefs?.getDouble('speech_rate') ?? 1.15;
-  set speechRate(double v) => _prefs?.setDouble('speech_rate', v);
+  /// Asked of the voice itself (the server makes the speech at this pace), never
+  /// applied by speeding up playback, which made the voice sound robotic.
+  /// Rounds of actions she may take for one request before checking back.
+  static const defaultMaxSteps = 25;
+  int get maxSteps => _prefs?.getInt('max_steps') ?? defaultMaxSteps;
+  set maxSteps(int v) => _prefs?.setInt('max_steps', v);
+
+  // New key: everyone starts at the new, slightly quicker default (1.1x).
+  double get speechRate => _prefs?.getDouble('speech_speed') ?? 1.1;
+  set speechRate(double v) => _prefs?.setDouble('speech_speed', v);
 
   /// Which Aura-2 voice Pasiphae speaks with.
   String get voiceName => _prefs?.getString('voice') ?? 'luna';
@@ -389,7 +467,7 @@ class Account {
       req.headers
         ..set(HttpHeaders.authorizationHeader, 'Bearer $token')
         ..contentType = ContentType.json;
-      req.add(utf8.encode(jsonEncode({'text': text, 'speaker': voice ?? voiceName})));
+      req.add(utf8.encode(jsonEncode({'text': text, 'speaker': voice ?? voiceName, 'rate': speechRate})));
       final res = await req.close().timeout(const Duration(seconds: 15));
       if (res.statusCode != 200) return null;
       final b = BytesBuilder(copy: false);

@@ -152,17 +152,21 @@ class RelayLink(private val context: Context, private val dispatcher: Dispatcher
                     val created = (msg["created_at"] as? JsonPrimitive)?.content?.toLongOrNull()
                     val code = msg.str("code")
                     Core.approvals.request(
-                        kind = Approvals.Kind.SIGN_IN,
-                        title = "Allow $client to use this phone?",
-                        detail = (if (code != null) "Number on the sign-in page: $code. Only approve if it matches.\n\n" else "") +
-                            "$client ($host) wants to see your screen and act on your phone through Pasiphae. " +
-                            "Only approve if you just started connecting it.",
+                        // A question from your PC ("let Pasiphae click Send?") is an action, not a sign-in.
+                        kind = if (msg.str("kind") == "action") Approvals.Kind.ACTION else Approvals.Kind.SIGN_IN,
+                        // The relay words "link this computer" itself; sign-ins use ours.
+                        title = msg.str("title") ?: "Allow $client to use this phone?",
+                        detail = msg.str("detail") ?: (
+                            (if (code != null) "Number on the sign-in page: $code. Only approve if it matches.\n\n" else "") +
+                                "$client ($host) wants to see your screen and act on your phone through Pasiphae. " +
+                                "Only approve if you just started connecting it."
+                            ),
                         id = id,
                         createdAt = created ?: System.currentTimeMillis(),
                     ) { approved ->
                         // Not `socket`: by now this link may be gone and replaced.
                         Core.sendToRelay(buildJsonObject { put("type", "approval_result"); put("id", id); put("approved", approved) }.toString())
-                        Core.audit.add(org.json.JSONObject().put("src", "relay").put("op", "sign_in").put("app", client).put("ok", approved))
+                        Core.audit.add(org.json.JSONObject().put("src", "relay").put("op", if (msg.str("kind") == "action") "pc_ok" else "sign_in").put("app", client).put("ok", approved))
                     }
                 }
                 // The server finished an assistant run after the app went away.

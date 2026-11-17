@@ -71,8 +71,11 @@ open class MainActivity : FlutterActivity() {
         super.onPause()
     }
 
+    /** The bar's engine outlives its window (a task keeps running): don't cut its calls off. */
+    protected open val engineOutlivesActivity = false
+
     override fun onDestroy() {
-        scope.cancel()
+        if (!engineOutlivesActivity) scope.cancel()
         super.onDestroy()
     }
 

@@ -16,13 +16,25 @@ import 'screens/profile_screen.dart';
 import 'ui/theme.dart';
 import 'ui/widgets.dart';
 import 'ui/icons.dart';
+import 'ui/safety_net.dart';
+import 'ui/startup.dart';
+import 'summon.dart';
 
 /// Pasiphae's control panel. The phone-control core is native Kotlin and keeps
 /// working when this UI isn't running; this app only shows and changes its state.
-Future<void> main() async {
+Future<void> main([List<String> args = const []]) async {
   WidgetsFlutterBinding.ensureInitialized();
+  installSafetyNet();
   await Account.instance.init();
-  SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+  // Windows: the hotkey starts a second, small copy of the app that is only the summon screen.
+  if (onPc && args.contains('--summon')) {
+    try {
+      Account.instance.adoptPc(await const CoreApi().status());
+    } catch (_) {}
+    runApp(const SummonApp());
+    return;
+  }
+  if (!onPc) SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
   SystemChrome.setSystemUIOverlayStyle(
     const SystemUiOverlayStyle(
       statusBarColor: Colors.transparent,
@@ -38,6 +50,7 @@ Future<void> main() async {
 @pragma('vm:entry-point')
 Future<void> assistMain() async {
   WidgetsFlutterBinding.ensureInitialized();
+  installSafetyNet();
   await Account.instance.init();
   runApp(const AssistApp());
 }
@@ -53,7 +66,7 @@ class PasiphaeApp extends StatelessWidget {
       title: 'Pasiphae',
       debugShowCheckedModeBanner: false,
       theme: Orbit.theme(),
-      home: Shell(api: api),
+      home: onPc ? StartupSequence(child: Shell(api: api)) : Shell(api: api),
     );
   }
 }
@@ -113,6 +126,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     try {
       final s = await widget.api.status();
       final recent = await widget.api.audit(limit: 6);
+      if (onPc) Account.instance.adoptPc(s);
       if (mounted) {
         setState(() {
           _status = s;
@@ -138,6 +152,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
   Future<void> _checkPairLink() async {
     // A second link while one is showing must not stack sheets.
     if (_pairSheetOpen) return;
+    if (onPc) return;
     final link = await widget.api.pendingPairLink();
     if (link == null || !mounted) return;
     _pairSheetOpen = true;
@@ -163,11 +178,12 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
         onChanged: _refresh,
         onOpenActivity: () => setState(() => _tab = 1),
         onAsk: () => setState(() => _tab = 2),
-        onProfile: () => setState(() => _tab = 4),
+        onProfile: () => setState(() => _tab = onPc ? 3 : 4),
       ),
       ActivityScreen(api: widget.api),
       AssistantScreen(api: widget.api, status: s, bottomSpace: navSpace),
-      AppsScreen(api: widget.api, status: s, onChanged: _refresh),
+      // Per-app trust levels are a phone thing; a PC has fixed off-limits rules (shown in Profile).
+      if (!onPc) AppsScreen(api: widget.api, status: s, onChanged: _refresh),
       ProfileScreen(api: widget.api, status: s, onChanged: _refresh),
     ];
     return Scaffold(
@@ -188,7 +204,13 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
                 child: child,
               ),
             ),
-            child: KeyedSubtree(key: ValueKey(_tab), child: pages[_tab]),
+            // A desktop window can be any width: keep the phone-shaped column centred.
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 560),
+                child: KeyedSubtree(key: ValueKey(_tab), child: pages[_tab]),
+              ),
+            ),
           ),
         ),
       ),
@@ -196,7 +218,11 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
           ? null
           : SafeArea(
               top: false,
-              child: OrbitNav(
+              child: Center(
+                heightFactor: 1,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 560),
+                  child: OrbitNav(
                 index: _tab,
                 onSelect: (i) => setState(() => _tab = i),
                 glow: 2,
@@ -204,9 +230,11 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
                   (Ic.home, Ic.homeOn, 'Home', s?.pendingApprovals ?? 0),
                   (Ic.activity, Ic.activityOn, 'Activity', 0),
                   (Ic.ask, Ic.askOn, 'Ask Pasiphae', 0),
-                  (Ic.apps, Ic.apps, 'Apps', 0),
+                  if (!onPc) (Ic.apps, Ic.apps, 'Apps', 0),
                   (Ic.profile, Ic.profileOn, 'Profile', 0),
                 ],
+              ),
+                ),
               ),
             ),
     );

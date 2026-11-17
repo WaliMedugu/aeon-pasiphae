@@ -69,11 +69,13 @@ class _ProfileScreenState extends State<ProfileScreen> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (c) => AlertDialog(
-        title: const Text('Sign out?'),
-        content: const Text('This phone is unlinked from your account. Claude and the assistant can’t use it until you sign in again.'),
+        title: Text(onPc ? 'Unlink this computer?' : 'Sign out?'),
+        content: Text(onPc
+            ? 'Pasiphae won’t be able to use this PC until you link it again. Your phone stays signed in.'
+            : 'This phone is unlinked from your account. Claude and the assistant can’t use it until you sign in again.'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel', style: TextStyle(color: Orbit.inkSoft))),
-          TextButton(onPressed: () => Navigator.pop(c, true), child: const Text('Sign out', style: TextStyle(color: Orbit.rose))),
+          TextButton(onPressed: () => Navigator.pop(c, true), child: Text(onPc ? 'Unlink' : 'Sign out', style: const TextStyle(color: Orbit.rose))),
         ],
       ),
     );
@@ -122,11 +124,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
               ),
               const SizedBox(height: 22),
               Text(
-                signedIn ? (_acct.name ?? 'Welcome') : 'Not signed in',
+                signedIn ? (_acct.name ?? (onPc ? (s?.device ?? 'This PC') : 'Welcome')) : (onPc ? 'Not linked' : 'Not signed in'),
                 style: const TextStyle(fontSize: 42, fontWeight: FontWeight.w400, letterSpacing: -1.6, height: 1.02, color: Orbit.ink),
               ),
               const SizedBox(height: 6),
-              Text(signedIn ? (_acct.email ?? '') : 'Sign in to use Pasiphae from anywhere.', style: t.bodyMedium),
+              Text(signedIn ? (_acct.email ?? '') : (onPc ? 'Link this computer to use Pasiphae here.' : 'Sign in to use Pasiphae from anywhere.'), style: t.bodyMedium),
               const SizedBox(height: 24),
               Row(
                 children: [
@@ -152,8 +154,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     await showOnboarding(context, widget.api, start: OnboardingStep.account);
                     widget.onChanged();
                   },
-                  icon: const GoogleMark(),
-                  label: const Text('Continue with Google'),
+                  icon: onPc ? const Icon(Ic.phone, size: 18) : const GoogleMark(),
+                  label: Text(onPc ? 'Link this computer' : 'Continue with Google'),
                 ),
               ],
             ],
@@ -222,7 +224,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
               ),
               if (signedIn) ...[
                 const Divider(),
-                OrbitRow(icon: Ic.signOut, iconColor: Orbit.rose, title: 'Sign out', onTap: _signOut),
+                OrbitRow(icon: Ic.signOut, iconColor: Orbit.rose, title: onPc ? 'Unlink this computer' : 'Sign out', onTap: _signOut),
               ],
             ],
           ),
@@ -242,7 +244,8 @@ class _Avatar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final initial = (name ?? '?').trim().isEmpty ? '?' : name!.trim()[0].toUpperCase();
+    final n = (name ?? '').trim();
+    final initial = n.isEmpty ? '?' : n[0].toUpperCase();
     final fallback = Container(
       decoration: const BoxDecoration(shape: BoxShape.circle, gradient: Orbit.glow),
       alignment: Alignment.center,

@@ -96,15 +96,15 @@ class _StateView {
 
   static _StateView of(CoreStatus s) {
     if (!s.serviceOn) return const _StateView(OrbState.off, 'Asleep', 'Turn on Pasiphae in Accessibility settings to wake it.');
-    if (s.paused) return const _StateView(OrbState.paused, 'Paused', 'Claude can’t touch your phone until you resume.');
+    if (s.paused) return _StateView(OrbState.paused, 'Paused', 'Pasiphae can’t touch this $thisDevice until you resume.');
     if (s.acting) return const _StateView(OrbState.acting, 'Claude is acting', 'Watch the screen, or pause any time.');
     if (s.relayState == RelayState.online) {
-      return const _StateView(OrbState.ready, 'Ready', 'Ask below, hold the power button, or use Claude from anywhere.');
+      return _StateView(OrbState.ready, 'Ready', onPc ? 'Ask below, from your phone, or use Claude from anywhere.' : 'Ask below, hold the power button, or use Claude from anywhere.');
     }
     if (s.relayState == RelayState.connecting) return const _StateView(OrbState.offline, 'Connecting', 'Reaching Pasiphae…');
     if (s.paired) return _StateView(OrbState.offline, 'Out of range', s.relayError ?? 'Can’t reach your relay. Retrying by itself.');
     if (s.devLink) return const _StateView(OrbState.ready, 'USB only', 'Claude Code on your computer can use this phone. Pair a relay to use it from anywhere.');
-    return const _StateView(OrbState.offline, 'Not linked', 'Sign in to use Pasiphae from anywhere: here, or from Claude.');
+    return _StateView(OrbState.offline, 'Not linked', onPc ? 'Link this computer to your Pasiphae account to use it.' : 'Sign in to use Pasiphae from anywhere: here, or from Claude.');
   }
 }
 

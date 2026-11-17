@@ -7,6 +7,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../account.dart';
 import '../core_api.dart';
+import 'pc_link.dart';
 import '../ui/orb.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
@@ -18,6 +19,8 @@ enum OnboardingStep { welcome, account, permissions, connect }
 /// First run, start to finish: who you are, what Pasiphae may do, and which AI
 /// drives it. Every step can be redone later from Home or Settings.
 Future<void> showOnboarding(BuildContext context, CoreApi api, {OnboardingStep start = OnboardingStep.welcome}) {
+  // A computer has one step: link it by approving a number on your phone.
+  if (onPc) return Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => PcLinkScreen(api: api)));
   return Navigator.of(context).push(
     PageRouteBuilder<void>(
       transitionDuration: const Duration(milliseconds: 380),
@@ -319,7 +322,7 @@ class _AccountStepState extends State<_AccountStep> {
           const SizedBox(height: 18),
           Text('This phone is linked', style: t.headlineMedium, textAlign: TextAlign.center),
           const SizedBox(height: 8),
-          Text(_acct.email ?? s!.relayHost, style: t.bodyLarge, textAlign: TextAlign.center),
+          Text(_acct.email ?? s?.relayHost ?? '', style: t.bodyLarge, textAlign: TextAlign.center),
         ],
       );
     }
