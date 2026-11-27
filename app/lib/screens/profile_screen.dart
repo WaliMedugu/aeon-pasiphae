@@ -10,6 +10,7 @@ import '../ui/icons.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
 import 'assistant_screen.dart';
+import 'learned_screen.dart';
 import 'onboarding.dart';
 import 'settings_screen.dart';
 
@@ -186,6 +187,16 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     ? const Icon(Ic.check, size: 18, color: Orbit.mint)
                     : TextButton(onPressed: widget.api.openAssistantSettings, child: const Text('Set up')),
               ),
+              if (signedIn) ...[
+                const Divider(),
+                OrbitRow(
+                  icon: Ic.note,
+                  title: 'What I learned',
+                  subtitle: 'Skills and memories. Change or remove any of them.',
+                  trailing: const Icon(Ic.chevron, size: 18, color: Orbit.inkFaint),
+                  onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const LearnedScreen())),
+                ),
+              ],
               if (mcp != null) ...[
                 const Divider(),
                 OrbitRow(

@@ -1,12 +1,50 @@
 # Pasiphae
 
-Lets **your** Claude use **your** Android phone, from anywhere: claude.ai, the Claude mobile app, or Claude Code.
-Fast (it reads the screen as text in milliseconds and acts in batches) and private (only you can connect, and every
-rule is enforced on the phone itself).
+**A hands-free AI agent for your phone. Sign in, say what you need, and it gets done on screen.**
+
+Pasiphae uses your Android phone the way a person would: it opens apps, reads what's there, taps, types and
+replies, then tells you what happened out loud. No Claude account or subscription is needed: sign in with Google and
+use the built-in assistant (free beta, with a daily limit). A Windows companion app brings the same idea to a PC.
+
+## Who it's for
+
+- **Blind and low-vision people.** Ask by voice and hear the answer, while Pasiphae does the finding and tapping.
+  It is designed for hands-free use; we have not yet tested it with blind users.
+- **Busy people.** Check tasks, add reminders, answer messages and follow things up before deadlines slip.
+- **Builders.** Pasiphae is also an MCP server for your own agent (Claude on web, mobile or Claude Code).
+  It works through the screen, so one connection reaches apps that have no API or MCP server of their own.
+
+## How it works
 
 ```
-Claude (web · mobile · Claude Code) ──HTTPS/MCP──▶ your relay (Cloudflare Worker) ◀──WebSocket── Pasiphae on your phone
+You (voice or text) ──▶ Pasiphae assistant ─┐
+                                            ├──▶ relay (Cloudflare Worker) ◀──WebSocket── your phone / PC
+Your own AI agent ──────HTTPS/MCP───────────┘
 ```
+
+- The screen is read as numbered lines of text, and a whole plan of taps and typing runs in one batch.
+- Say **"Hey Pasiphae"** (wake word detected on the phone) or use the assistant shortcut.
+- Replies are spoken back.
+- Safety rules are enforced on the device: a Pause button, per-app trust levels, approval prompts for sends,
+  no typing into password fields, and an activity log.
+
+## AI and other technology
+
+| Part | Uses |
+|---|---|
+| Built-in assistant | Anthropic Claude (a small model for quick requests, a larger one for multi-step jobs) |
+| Voice input and speech | Deepgram models on Cloudflare Workers AI; ElevenLabs optionally for speech |
+| Wake word | sherpa-onnx keyword spotting, on the phone |
+| App | Flutter and Kotlin (Android), C# (Windows) |
+| Backend | Cloudflare Workers and Durable Objects, Supabase sign-in |
+
+Development was AI-assisted (Claude Code).
+
+## Limits today
+
+- Android and Windows only. The Android app is installed from an APK; it is not on Google Play.
+- The built-in assistant needs an internet connection and has a daily request limit.
+- It will not unlock a locked phone, and it blocks password managers.
 
 Design and reasoning: [docs/DESIGN.md](docs/DESIGN.md).
 

@@ -331,10 +331,102 @@ export class PhoneHub extends DurableObject<Env> {
     return (await this.ctx.storage.get<{ role: "user" | "assistant"; text: string }[]>("chat")) ?? [];
   }
 
-  async chatAppend(turns: { role: "user" | "assistant"; text: string }[]): Promise<void> {
+  /** Adds turns; returns the old ones that just fell off the end (to fold into the summary). */
+  async chatAppend(turns: { role: "user" | "assistant"; text: string }[]): Promise<{ role: "user" | "assistant"; text: string }[]> {
     const chat = await this.chatHistory();
     chat.push(...turns);
-    await this.ctx.storage.put("chat", chat.slice(-16));
+    const dropped = chat.splice(0, Math.max(0, chat.length - CHAT_KEEP));
+    await this.ctx.storage.put("chat", chat);
+    return dropped;
+  }
+
+  /** What was said before the turns still kept: a short running summary. */
+  async chatSummary(): Promise<string> {
+    return (await this.ctx.storage.get<string>("chatSummary")) ?? "";
+  }
+
+  async setChatSummary(text: string): Promise<void> {
+    await this.ctx.storage.put("chatSummary", text.trim().slice(0, SUMMARY_MAX));
+  }
+
+  // ── Skills: what Pasiphae learned about getting things done in an app. A "route"
+  // worked; a "lesson" came from a run that failed or was stopped. Shown in the
+  // app (What I learned), where the user can edit or remove any of them.
+
+  async skills(): Promise<Skill[]> {
+    return (await this.ctx.storage.get<Skill[]>("skills")) ?? [];
+  }
+
+  /** False when it's empty or already known. Each app keeps its newest few. */
+  async addSkill(app: string, note: string, kind: Skill["kind"] = "route"): Promise<boolean> {
+    const a = app.trim().slice(0, 40);
+    const n = note.trim().slice(0, SKILL_NOTE_MAX);
+    if (!a || !n) return false;
+    const list = await this.skills();
+    const same = (s: Skill) => s.app.toLowerCase() === a.toLowerCase();
+    if (list.some((s) => same(s) && s.note.toLowerCase() === n.toLowerCase())) return false;
+    list.push({ app: a, note: n, kind, at: Date.now() });
+    const mine = list.filter(same);
+    if (mine.length > SKILLS_PER_APP) list.splice(list.indexOf(mine[0]), 1);
+    await this.ctx.storage.put("skills", list.slice(-SKILLS_MAX));
+    return true;
+  }
+
+  async editSkill(index: number, note: string): Promise<boolean> {
+    const list = await this.skills();
+    const n = note.trim().slice(0, SKILL_NOTE_MAX);
+    if (!Number.isInteger(index) || index < 0 || index >= list.length || !n) return false;
+    list[index] = { ...list[index], note: n };
+    await this.ctx.storage.put("skills", list);
+    return true;
+  }
+
+  async removeSkill(index: number): Promise<boolean> {
+    const list = await this.skills();
+    if (!Number.isInteger(index) || index < 0 || index >= list.length) return false;
+    list.splice(index, 1);
+    await this.ctx.storage.put("skills", list);
+    return true;
+  }
+
+  // ── Jobs: a short log of what was asked and done, so "that bakery from last
+  // week" can be found again. Trimmed hard: it is a memory aid, not a transcript.
+
+  async logJob(job: { asked: string; did: string[]; reply: string; outcome: Job["outcome"] }): Promise<void> {
+    const list = (await this.ctx.storage.get<Job[]>("jobs")) ?? [];
+    list.push({ at: Date.now(), asked: job.asked.slice(0, 200), did: job.did.join("; ").slice(0, 300), reply: job.reply.slice(0, 300), outcome: job.outcome });
+    await this.ctx.storage.put("jobs", list.slice(-JOBS_MAX));
+  }
+
+  /** Past jobs matching the words in [query], best match first, then newest. No words: the newest. */
+  async findJobs(query: string, max = 5): Promise<Job[]> {
+    const list = (await this.ctx.storage.get<Job[]>("jobs")) ?? [];
+    const words = [...new Set(query.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? [])];
+    if (!words.length) return list.slice(-max).reverse();
+    return list
+      .map((j) => {
+        const hay = `${j.asked} ${j.did} ${j.reply}`.toLowerCase();
+        return { j, score: words.filter((w) => hay.includes(w)).length };
+      })
+      .filter((x) => x.score > 0)
+      .sort((a, b) => b.score - a.score || b.j.at - a.j.at)
+      .slice(0, max)
+      .map((x) => x.j);
+  }
+
+  /** Everything the assistant reads before a request, in one trip. */
+  async brief(): Promise<{ profile: string[]; skills: Skill[]; summary: string; hasPc: boolean }> {
+    const [profile, skills, summary, computers] = await Promise.all([this.profile(), this.skills(), this.chatSummary(), this.computers()]);
+    return { profile, skills, summary, hasPc: computers.length > 0 };
+  }
+
+  async editProfile(index: number, note: string): Promise<boolean> {
+    const list = await this.profile();
+    const n = note.trim().slice(0, PROFILE_NOTE_MAX);
+    if (!Number.isInteger(index) || index < 0 || index >= list.length || !n) return false;
+    list[index] = n;
+    await this.ctx.storage.put("profile", list);
+    return true;
   }
 
   /** A spoken answer waiting to be fetched (one use, a couple of minutes). */
@@ -384,7 +476,7 @@ export class PhoneHub extends DurableObject<Env> {
   }
 
   async chatClear(): Promise<void> {
-    await this.ctx.storage.delete("chat");
+    await this.ctx.storage.delete(["chat", "chatSummary"]);
   }
 
   async takeAssistantQuota(limit: number): Promise<{ ok: boolean; used: number; limit: number }> {
@@ -504,6 +596,28 @@ function approvalMessage(a: Approval) {
 const PHONE = "phone";
 const MAX_COMPUTERS = 5;
 /** About 60 KB at most: room for a whole life, still cheap once cached. */
+const CHAT_KEEP = 12; // turns kept word for word; older ones live on in the summary
+const SUMMARY_MAX = 1500;
+const SKILLS_MAX = 80;
+const SKILLS_PER_APP = 8;
+const SKILL_NOTE_MAX = 240;
+const JOBS_MAX = 100;
+
+export interface Skill {
+  app: string;
+  note: string;
+  kind: "route" | "lesson";
+  at: number;
+}
+
+export interface Job {
+  at: number;
+  asked: string;
+  did: string;
+  reply: string;
+  outcome: "done" | "failed" | "stopped";
+}
+
 const PROFILE_MAX = 300;
 const PROFILE_NOTE_MAX = 400;
 const tag = (dev: string) => (dev === PHONE ? "phone" : `pc:${dev}`);

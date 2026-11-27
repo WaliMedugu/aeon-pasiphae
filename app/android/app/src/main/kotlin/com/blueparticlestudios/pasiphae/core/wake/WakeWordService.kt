@@ -48,10 +48,11 @@ import kotlin.math.sqrt
  * Nothing leaves the phone.
  *
  * Battery, in three layers:
- *  1. The mic is only open while the phone is unlocked, and on battery only
- *     for ten minutes after the screen last came on (see micAllowed); never
- *     in Battery Saver or under 20%, during a call, or while Pasiphae's own
- *     windows are open. Otherwise it holds nothing and the thread sleeps.
+ *  1. The mic is only open where it's nearly free (see micAllowed): on the
+ *     charger, or while the phone is unlocked and in use. Never with the
+ *     screen off on battery, in Battery Saver or under 20%, during a call, or
+ *     while Pasiphae's own windows are open. Otherwise it holds nothing and
+ *     the thread sleeps.
  *  2. A speech gate: each 100 ms of sound costs one loudness sum. The neural
  *     model only runs when the level rises clearly above the room's own noise,
  *     so in a quiet room it is idle almost all the time.
@@ -67,19 +68,18 @@ class WakeWordService : Service() {
     @Volatile private var charging = false
     @Volatile private var unlocked = false
     @Volatile private var powerSave = false
-    @Volatile private var screenOnAt = 0L // elapsedRealtime of the last screen-on
     // Android hands us digital silence while another app has the mic (a voice
     // note, a call app) or if the listener restarted while Pasiphae was closed.
     @Volatile private var silencedUntil = 0L
     @Volatile private var silencedStreak = 0
     @Volatile private var paused = false // silenced for a long while: say so
+    private var lastReason: String? = "starting"
 
     private val watcher = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
             when (i.action) {
                 Intent.ACTION_SCREEN_ON -> {
                     screenOn = true
-                    screenOnAt = SystemClock.elapsedRealtime()
                     unlocked = !getSystemService(KeyguardManager::class.java).isKeyguardLocked
                 }
                 Intent.ACTION_SCREEN_OFF -> { screenOn = false; unlocked = false }
@@ -96,15 +96,24 @@ class WakeWordService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        // Android refuses a microphone service started while Pasiphae isn't on
+        // screen (after a reboot, or when it restarts us). That isn't a fault:
+        // step aside and let the next time Pasiphae is opened start the listener.
+        try {
+            val n = notification()
+            if (Build.VERSION.SDK_INT >= 30) startForeground(ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+            else startForeground(ID, n)
+        } catch (e: Exception) {
+            Log.w(TAG, "wake word: can't start in the background (${e.message}); waiting for Pasiphae to be opened")
+            stopSelf()
+            return
+        }
         // Crash-loop guard: three starts within a minute means something's wrong
         // on this phone; switch "Hey Pasiphae" off rather than keep failing.
         val prefs = getSharedPreferences("pasiphae_wake", MODE_PRIVATE)
         val now = System.currentTimeMillis()
         val starts = (prefs.getString("starts", "") ?: "").split(',').mapNotNull { it.toLongOrNull() }.filter { now - it < 60_000 } + now
         prefs.edit().putString("starts", starts.joinToString(",")).commit()
-        val n = notification()
-        if (Build.VERSION.SDK_INT >= 30) startForeground(ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
-        else startForeground(ID, n)
         running = true
         stopping = false
         if (starts.size >= 3) {
@@ -117,7 +126,6 @@ class WakeWordService : Service() {
         charging = getSystemService(BatteryManager::class.java).isCharging
         powerSave = getSystemService(PowerManager::class.java).isPowerSaveMode
         unlocked = screenOn && !getSystemService(KeyguardManager::class.java).isKeyguardLocked
-        screenOnAt = SystemClock.elapsedRealtime()
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_ON); addAction(Intent.ACTION_SCREEN_OFF)
             addAction(Intent.ACTION_USER_PRESENT)
@@ -191,6 +199,7 @@ class WakeWordService : Service() {
         var hang = 0
         var burstPeak = 0f
         var loudRun = 0
+        var burstChunks = 0 // how long the model has been on for this burst
         var silentChunks = 0
         var sinceCheck = 0
 
@@ -209,7 +218,7 @@ class WakeWordService : Service() {
                     sinceCheck = 0
                     if (!shouldListen()) {
                         closeMic()
-                        synchronized(nudge) { nudge.wait(if (screenOn) 1_000 else 60_000) }
+                        synchronized(nudge) { nudge.wait(if (screenOn || charging) 1_000 else 60_000) }
                         continue
                     }
                 }
@@ -274,8 +283,12 @@ class WakeWordService : Service() {
                     preroll.clear()
                     stream = s
                     hang = HANG_CHUNKS
+                    burstChunks = 0
                     stats.segments++
                 } else {
+                    burstChunks++
+                    preroll.addLast(frame) // kept in case this burst is restarted
+                    while (preroll.size > PREROLL_CHUNKS) preroll.removeFirst()
                     if (gate.level > burstPeak) burstPeak = gate.level
                     s.acceptWaveform(scaled(frame, gain(burstPeak)), RATE)
                     capture.add(frame)
@@ -294,7 +307,13 @@ class WakeWordService : Service() {
                     Thread.sleep(2500)
                     continue
                 }
-                if (hang <= 0) {
+                // Long nonstop sound (a conversation, a TV): start the model afresh
+                // every few seconds, replaying the last 0.8 s so nothing is lost.
+                // A fresh start re-levels the volume, so one loud noise early on
+                // can't leave your voice too quiet to score for the rest of it.
+                val tooLong = burstChunks >= MAX_BURST_CHUNKS
+                if (hang <= 0) preroll.clear()
+                if (hang <= 0 || tooLong) {
                     s.release(); stream = null
                     capture.save("miss")
                 }
@@ -311,25 +330,35 @@ class WakeWordService : Service() {
 
     /** Screen on or charging; not in a call; Pasiphae's own windows closed; mic not withheld. */
     private fun shouldListen(): Boolean {
-        if (uiOpen || SystemClock.elapsedRealtime() < silencedUntil) return false
+        val why = restReason()
+        if (why != lastReason) {
+            lastReason = why
+            Log.i(TAG, if (why == null) "wake: listening" else "wake: resting ($why)")
+        }
+        return why == null
+    }
+
+    /** Why the mic is closed right now, or null if it should be open. */
+    private fun restReason(): String? {
+        if (uiOpen) return "Pasiphae is open"
+        if (SystemClock.elapsedRealtime() < silencedUntil) return "Android is withholding the mic"
         val state = MicState(
             screenOn = screenOn,
             unlocked = unlocked,
             charging = charging,
             powerSave = powerSave,
             batteryPct = getSystemService(BatteryManager::class.java).getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY),
-            sinceScreenOnMs = SystemClock.elapsedRealtime() - screenOnAt,
         )
-        if (!micAllowed(state)) return false
+        if (!micAllowed(state)) return "battery rule: $state"
         val am = getSystemService(AudioManager::class.java)
         val mode = am.mode
-        if (mode == AudioManager.MODE_IN_CALL || mode == AudioManager.MODE_IN_COMMUNICATION || mode == AudioManager.MODE_RINGTONE) return false
+        if (mode == AudioManager.MODE_IN_CALL || mode == AudioManager.MODE_IN_COMMUNICATION || mode == AudioManager.MODE_RINGTONE) return "call (audio mode $mode)"
         // Video or music out of the phone's own speaker: the mic hears it with no
         // echo cancelling, so the model would run nonstop (~14% of a core) and
         // still struggle to pick your voice out. Rest until it stops; with
         // earbuds or headphones the mic stays clear, so keep listening.
-        if (am.isMusicActive && !headphones(am)) return false
-        return true
+        if (am.isMusicActive && !headphones(am)) return "media playing on the speaker"
+        return null
     }
 
     /** Everything the mic rule may look at. Re-read once a second while listening. */
@@ -339,7 +368,6 @@ class WakeWordService : Service() {
         val charging: Boolean,
         val powerSave: Boolean, // Android's Battery Saver is on
         val batteryPct: Int, // 0..100
-        val sinceScreenOnMs: Long, // how long ago the screen last came on
     )
 
     /**
@@ -347,13 +375,14 @@ class WakeWordService : Service() {
      * mic completely (no privacy dot, no audio pipeline, thread asleep).
      */
     private fun micAllowed(s: MicState): Boolean {
-        // Locked or screen off: the glass bar can't open there, so don't listen.
-        if (!s.unlocked) return false
-        // Plugged in costs no battery: listen for as long as the phone is in use.
+        // Plugged in costs no battery: listen always, even locked with the screen
+        // off (a wake then lights the screen and asks for the unlock).
         if (s.charging) return true
-        if (s.powerSave || s.batteryPct < LOW_BATTERY_PCT) return false
-        // On battery: only for a while after the phone was last woken.
-        return s.sinceScreenOnMs < LISTEN_WINDOW_MS
+        // On battery, only while the phone is awake and in use anyway: there an
+        // open mic adds little. With the screen off it would stop the phone
+        // sleeping, so the mic is closed (the power button still opens Pasiphae).
+        if (!s.unlocked) return false
+        return !s.powerSave && s.batteryPct >= LOW_BATTERY_PCT
     }
 
     private fun headphones(am: AudioManager) = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any {
@@ -364,7 +393,11 @@ class WakeWordService : Service() {
         try {
             getSystemService(Vibrator::class.java)?.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK))
         } catch (_: Exception) {}
-        startActivity(Intent(this, AssistActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
+        // Locked (heard on the charger): light the screen and ask for the unlock
+        // first; the bar opens once you're in. It never listens behind the lock.
+        val locked = getSystemService(KeyguardManager::class.java).isKeyguardLocked
+        val target = if (locked) WakeUnlockActivity::class.java else AssistActivity::class.java
+        startActivity(Intent(this, target).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
     }
 
     /**
@@ -466,7 +499,7 @@ class WakeWordService : Service() {
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_pasiphae)
             .setContentTitle(if (paused) "“Hey Pasiphae” is paused" else "Listening for “Hey Pasiphae”")
-            .setContentText(if (paused) "Android paused the mic. Tap to open Pasiphae and resume." else "Only on this phone, while it’s unlocked. Rests to save battery.")
+            .setContentText(if (paused) "Android paused the mic. Tap to open Pasiphae and resume." else "Only on this phone. Rests with the screen off unless charging.")
             .setOngoing(true)
             .setContentIntent(open)
             .addAction(Notification.Action.Builder(android.graphics.drawable.Icon.createWithResource(this, R.drawable.ic_stat_pasiphae), "Turn off", off).build())
@@ -478,10 +511,10 @@ class WakeWordService : Service() {
         private const val ID = 41
         private const val CHANNEL = "wake"
         private const val RATE = 16000
-        private const val LISTEN_WINDOW_MS = 10 * 60_000L // on battery: mic open this long after screen-on
         private const val LOW_BATTERY_PCT = 20
         private const val PREROLL_CHUNKS = 8 // 0.8 s kept from before the sound began
         private const val HANG_CHUNKS = 8 // keep the model on 0.8 s after the sound stops
+        private const val MAX_BURST_CHUNKS = 40 // 4 s of nonstop sound: restart the model fresh
         private const val RATIO = 2.2f // ~7 dB above the room counts as "someone's talking"
         private const val MIN_LEVEL = 0.0015f // about -56 dBFS; below this it's silence
         private val HEADPHONE_TYPES = setOf(

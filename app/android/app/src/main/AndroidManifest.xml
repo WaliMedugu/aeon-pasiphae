@@ -68,6 +68,15 @@
             </intent-filter>
         </activity>
 
+        <!-- "Hey Pasiphae" heard while locked: lights the screen and asks for the unlock. -->
+        <activity
+            android:name=".core.wake.WakeUnlockActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity="com.blueparticlestudios.pasiphae.wakeunlock"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
         <!-- "Hey Pasiphae" (opt-in): on-device keyword spotting. -->
         <service
             android:name=".core.wake.WakeWordService"

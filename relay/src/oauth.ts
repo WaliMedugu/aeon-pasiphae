@@ -1,6 +1,7 @@
 import type { OAuthProviderOptions } from "@cloudflare/workers-oauth-provider";
 import { bearer, indexEmail, userFromToken, userIdForEmail } from "./accounts";
 import { handleActive, handleAssistant, handleForget, handleStop } from "./assistant";
+import { handleLearned, handleLearnedChange } from "./learn";
 import { handleSpeak, handleSpeechById, handleVoice } from "./voice";
 import { randomHex, safeEqual } from "./crypto";
 import { hub, isAllowedRedirect, isHosted, OWNER, type Env } from "./env";
@@ -56,6 +57,8 @@ export async function handlePhoneRoutes(request: Request, env: Env, ctx: Executi
   if (path === "/assistant/stop" && request.method === "POST") return handleStop(request, env);
   if (path === "/assistant/active" && request.method === "GET") return handleActive(request, env);
   if (path === "/assistant/forget" && request.method === "POST") return handleForget(request, env);
+  if (path === "/learned" && request.method === "GET") return handleLearned(request, env);
+  if (path === "/learned" && request.method === "POST") return handleLearnedChange(request, env);
   if (path === "/voice") return handleVoice(request, env);
   if (path === "/speak" && request.method === "POST") return handleSpeak(request, env);
   if (path.startsWith("/speak/") && request.method === "GET") return handleSpeechById(path, env);

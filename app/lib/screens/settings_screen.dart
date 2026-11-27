@@ -124,7 +124,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               child: OrbitRow(
                 icon: Ic.mic,
                 title: '“Hey Pasiphae”',
-                subtitle: 'Say it to open the glass bar. Listens on this phone only, while it’s unlocked: for 10 minutes after you wake it, or all the time on the charger. Rests in Battery Saver and under 20%.',
+                subtitle: 'Say it to open the glass bar. Listens on this phone only: while you’re using it, and all the time on the charger. Rests with the screen off on battery.',
                 trailing: Switch(
                   value: s?.wakeWord == true,
                   onChanged: (on) async {

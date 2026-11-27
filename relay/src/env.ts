@@ -23,6 +23,8 @@ export interface Env {
   ASSISTANT_MODEL?: string;
   /** low (default, fastest) / medium / high. */
   ASSISTANT_EFFORT?: string;
+  /** The small model: quick requests, and the notes Pasiphae writes for itself. Default claude-haiku-5-5. */
+  ASSISTANT_FAST_MODEL?: string;
   /** Free-beta cap on assistant requests per user per day. */
   ASSISTANT_DAILY_LIMIT?: string;
   /** Secret. Pasiphae's human voice (ElevenLabs). Without it, Deepgram Aura-2 speaks. */

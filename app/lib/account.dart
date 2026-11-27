@@ -400,6 +400,47 @@ class Account {
     }
   }
 
+  /// What Pasiphae learned: skills (how apps work), your profile, the chat summary.
+  /// Null when signed out or the server can't be reached.
+  Future<Learned?> learned() async {
+    final token = await _token();
+    if (token == null) return null;
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 6);
+    try {
+      final req = await client.getUrl(Uri.parse('$relay/learned'));
+      req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
+      final res = await req.close().timeout(const Duration(seconds: 8));
+      if (res.statusCode != 200) return null;
+      return Learned.fromJson(jsonDecode(await utf8.decodeStream(res)) as Map<String, dynamic>);
+    } catch (_) {
+      return null;
+    } finally {
+      client.close();
+    }
+  }
+
+  /// Add, edit or remove one skill or profile note. [kind] is 'skill' or 'profile';
+  /// [op] is 'add', 'edit' or 'remove'. True when the server saved it.
+  Future<bool> changeLearned({required String kind, required String op, int? index, String? app, String? note}) async {
+    final token = await _token();
+    if (token == null) return false;
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 6);
+    try {
+      final req = await client.postUrl(Uri.parse('$relay/learned'));
+      req.headers
+        ..set(HttpHeaders.authorizationHeader, 'Bearer $token')
+        ..contentType = ContentType.json;
+      req.add(utf8.encode(jsonEncode({'kind': kind, 'op': op, 'index': ?index, 'app': ?app, 'note': ?note})));
+      final res = await req.close().timeout(const Duration(seconds: 8));
+      await res.drain<void>();
+      return res.statusCode == 200;
+    } catch (_) {
+      return false;
+    } finally {
+      client.close();
+    }
+  }
+
   /// The app and the power-button bar are separate engines: re-read what the other saved.
   Future<void> refreshPrefs() async => _prefs?.reload();
 
@@ -497,4 +538,32 @@ class Account {
     final keep = chat.length > 40 ? chat.sublist(chat.length - 40) : chat;
     _prefs?.setString('chat', jsonEncode([for (final t in keep) t.toJson()]));
   }
+}
+
+/// One thing Pasiphae learned about an app: a route that worked, or a lesson
+/// from a job that went wrong.
+class Skill {
+  const Skill({required this.app, required this.note, required this.lesson});
+
+  final String app;
+  final String note;
+  final bool lesson;
+
+  factory Skill.fromJson(Map<String, dynamic> j) =>
+      Skill(app: '${j['app'] ?? ''}', note: '${j['note'] ?? ''}', lesson: j['kind'] == 'lesson');
+}
+
+/// Everything on the "What I learned" screen, as the server keeps it.
+class Learned {
+  const Learned({required this.skills, required this.profile, required this.summary});
+
+  final List<Skill> skills;
+  final List<String> profile;
+  final String summary;
+
+  factory Learned.fromJson(Map<String, dynamic> j) => Learned(
+        skills: [for (final s in (j['skills'] as List? ?? const [])) Skill.fromJson(s as Map<String, dynamic>)],
+        profile: [for (final p in (j['profile'] as List? ?? const [])) '$p'],
+        summary: '${j['summary'] ?? ''}',
+      );
 }

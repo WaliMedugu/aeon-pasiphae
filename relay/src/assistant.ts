@@ -6,9 +6,10 @@ import Anthropic from "@anthropic-ai/sdk";
 import { bearer, userFromToken } from "./accounts";
 import { randomHex } from "./crypto";
 import { hub, isHosted, type Env } from "./env";
+import { ago, foldSummary, learnFromRun, skillsForPrompt } from "./learn";
+import { classify, QUICK_TURNS, routeFor } from "./route";
 import { callTool, INSTRUCTIONS, PC_INSTRUCTIONS, PC_TOOLS, TOOLS, type ToolContent, type ToolResult } from "./mcp";
 
-const DEFAULT_MODEL = "claude-sonnet-5-5";
 /** Rounds of actions per request: the app's setting (Settings → Steps per task), within these bounds. */
 const DEFAULT_TURNS = 25;
 const MAX_TURNS_CEILING = 500;
@@ -32,6 +33,8 @@ Earlier replies end with "(Did: …)": that's what you really did. Trust it. Nev
 Jobs with three or more parts, two or more apps, both devices, or anything open-ended like finding clients: before your first action, write the plan as 2-6 numbered lines, each a few plain words about what you'll do, never which button ("1. Search TikTok for new food brands"). Short tasks (open, check, message someone): no plan. When the plan changes, write the new one.
 "Continue" / "carry on": pick up the last unfinished request from where it stopped (see the "(Stopped…)", "(Cut off…)" or step-limit notes). Look at the screen first, don't redo what's done.
 Big goals ("find me clients", "follow up my leads") are yours to run end to end with judgement, using their profile (who they sell to, how they pitch, their voice): research, decide, act, then report briefly what you did and what's next. Don't ask them to spell out steps you can work out.
+"How their apps work" below is what you learned on earlier jobs. When a route there fits, do the whole of it in ONE action with expect guards instead of exploring; if the screen turns out different, look and carry on. "Careful:" lines are mistakes not to repeat.
+When they point at something from an earlier job you can't see here ("that bakery from last week", "the one I messaged yesterday"), call recall with a few keywords before asking them.
 Asking you to do outreach covers sending those messages: each one honest, from Blue Particle Studios, personal to that business and in their client voice. Stop at the number they gave (else about 10 new businesses a run). Prices, deals and payments: hand back to them.`;
 
 /** Anthropic tool definitions built from the MCP tools: one source of truth. */
@@ -54,8 +57,14 @@ const ASK_USER = {
     required: ["question", "options"],
   },
 };
-const API_TOOLS: Anthropic.Beta.BetaTool[] = [...TOOLS, ASK_USER].map(asApiTool);
-const API_TOOLS_WITH_PC: Anthropic.Beta.BetaTool[] = [...TOOLS, ...PC_TOOLS, ASK_USER].map(asApiTool);
+/** The built-in assistant's own memory of past jobs (kept on the server, searched by keyword). */
+const RECALL = {
+  name: "recall",
+  description: "Search your log of past jobs for this person: what they asked, what you did, what you answered, and when. Give a few keywords (a name, an app, a thing). Empty query: the latest jobs.",
+  inputSchema: { type: "object", properties: { query: { type: "string" } } },
+};
+const API_TOOLS: Anthropic.Beta.BetaTool[] = [...TOOLS, RECALL, ASK_USER].map(asApiTool);
+const API_TOOLS_WITH_PC: Anthropic.Beta.BetaTool[] = [...TOOLS, ...PC_TOOLS, RECALL, ASK_USER].map(asApiTool);
 
 /**
  * A choice asked in plain text ("Should I look in WhatsApp, Contacts, or somewhere
@@ -187,13 +196,26 @@ export async function handleAssistant(request: Request, env: Env, ctx: Execution
   const runId = crypto.randomUUID();
   const h = store;
   const did: string[] = [];
+  const asked = history[history.length - 1].text;
+  // What the run actually tried, action by action: the raw material for learning.
+  const run = { trail: [] as string[] };
+  // After the answer is out: log the job, and maybe learn one thing from it.
+  // A reply that is a question, or the step limit, isn't an ending to learn from.
+  const remember = (outcome: "done" | "failed" | "stopped", reply: string) =>
+    ctx.waitUntil(
+      (async () => {
+        await h.logJob({ asked, did, reply, outcome });
+        if (outcome === "done" && (reply.endsWith("?") || reply.startsWith("I hit the"))) return;
+        const learned = await learnFromRun(env, h, { asked, trail: run.trail, outcome, reply });
+        if (learned) console.log(JSON.stringify({ run: "learned", user: user.id, app: learned.app, outcome }));
+      })().catch((e) => console.error("remember failed:", String(e))),
+    );
 
   // The loop runs while the response streams; the Worker keeps it alive until the stream closes.
   // (Nothing may be written before the Response is returned: the stream would block.)
   const job = (async () => {
     try {
       await send("run", { id: runId });
-      const asked = history[history.length - 1].text;
       let choicesSent = false;
       const reply = await runAgent(
         env,
@@ -219,6 +241,7 @@ export async function handleAssistant(request: Request, env: Env, ctx: Execution
           choicesSent = true;
           return send("choices", { options });
         },
+        run,
       );
       // Asked a choice in plain text anyway: still give them buttons.
       if (!choicesSent) {
@@ -235,13 +258,19 @@ export async function handleAssistant(request: Request, env: Env, ctx: Execution
       }
       await send("reply", { text: reply, speech });
       // Remember what was said and what was done, so "well done" lands on someone who knows.
-      if (newMessage) await h.chatAppend([{ role: "user", text: newMessage }, { role: "assistant", text: reply + (did.length ? `\n(Did: ${did.join("; ")})` : "") }]);
+      if (newMessage) {
+        const dropped = await h.chatAppend([{ role: "user", text: newMessage }, { role: "assistant", text: reply + (did.length ? `\n(Did: ${did.join("; ")})` : "") }]);
+        // Turns that just scrolled out of the kept conversation go into the running summary.
+        if (dropped.length) ctx.waitUntil(foldSummary(env, h, dropped).catch(() => {}));
+      }
       if (gone) await h.deliverReply(reply);
+      remember("done", reply);
     } catch (e) {
       if (newMessage) {
         const what = e instanceof Stopped ? "Stopped by them" : "Failed";
         await h.chatAppend([{ role: "user", text: newMessage }, { role: "assistant", text: `(${what}${did.length ? ` after: ${did.join("; ")}` : ""})` }]).catch(() => {});
       }
+      remember(e instanceof Stopped ? "stopped" : "failed", e instanceof Stopped ? "" : friendlyError(e));
       if (!(e instanceof Stopped)) {
         console.error("assistant failed:", e instanceof Anthropic.APIError ? `${e.status} ${e.message}` : String(e));
         await send("error", { message: friendlyError(e) });
@@ -271,26 +300,21 @@ async function runAgent(
   onThought: (t: string) => Promise<void>,
   maxTurns: number,
   onChoices: (options: string[]) => Promise<void>,
+  run: { trail: string[] },
 ): Promise<string> {
   const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY });
-  // Long-term memory: the user's own notes, kept on their phone. Read once per
-  // request (no tool call, no extra turn); small by design.
-  let notes = "";
-  try {
-    const r = await callTool(env, userId, "phone_memory", { action: "get", app: "me" });
-    notes = r.content.filter((c) => c.type === "text").map((c) => (c as { text: string }).text).join("\n").slice(0, 4000);
-  } catch {}
-  // The long profile lives on the server: always there, even with the phone offline.
-  // It sits in the system prompt, so the prompt cache makes it cheap after the first turn.
-  let profile: string[] = [];
-  try {
-    profile = await hub(env, userId).profile();
-  } catch {}
-  // A linked computer adds its tools (and a paragraph on using both devices).
-  let hasPc = false;
-  try {
-    hasPc = (await hub(env, userId).computers()).length > 0;
-  } catch {}
+  // Everything read before the first model call, at the same time: the user's own
+  // notes (on their phone: a round trip) and what the server keeps (profile,
+  // skills, the conversation summary, linked computers).
+  const [notes, brief] = await Promise.all([
+    callTool(env, userId, "phone_memory", { action: "get", app: "me" })
+      .then((r) => r.content.filter((c) => c.type === "text").map((c) => (c as { text: string }).text).join("\n").slice(0, 4000))
+      .catch(() => ""),
+    hub(env, userId)
+      .brief()
+      .catch(() => ({ profile: [] as string[], skills: [], summary: "", hasPc: false })),
+  ]);
+  const { profile, hasPc } = brief;
   const apiTools = hasPc ? API_TOOLS_WITH_PC : API_TOOLS;
   const system =
     SYSTEM +
@@ -298,28 +322,59 @@ async function runAgent(
     (surface === "sheet" ? "\nThey asked from the power-button bar: answer in at most 12 words." : "") +
     (surface === "pc" ? '\nRight now they are typing to you from the Pasiphae app on their Windows PC, not on the phone. "Here" and "this computer" mean the PC.' : "") +
     (profile.length ? `\nWho they are (their profile; use it, don't recite it):\n${profile.map((n) => `- ${n}`).join("\n")}` : "") +
-    (notes.trim() ? `\nWhat you know about them (their notes):\n${notes}` : "");
+    (brief.skills.length ? `\nHow their apps work (learned on earlier jobs):\n${skillsForPrompt(brief.skills)}` : "") +
+    (notes.trim() ? `\nWhat you know about them (their notes):\n${notes}` : "") +
+    // Last: it changes most often, and everything before it stays cached.
+    (brief.summary ? `\nEarlier in this conversation (a summary of turns you can no longer see):\n${brief.summary}` : "");
   const messages: Anthropic.Beta.BetaMessageParam[] = history.map((m) => ({ role: m.role, content: m.text }));
 
-  const model = env.ASSISTANT_MODEL || DEFAULT_MODEL;
+  // Which brain: a quick request goes to the small model, a big job gets more thought.
+  const said = history[history.length - 1]?.text ?? "";
+  const before = history[history.length - 2];
+  const followUp = before?.role === "assistant" && /\?\s*(\n\(Did:[^]*)?$/.test(before.text);
+  const route = routeFor(classify(said, followUp), env);
+  const main = routeFor("normal", env).model;
+  let model = route.model;
   // Speed and cost first: driving a phone is many short, tool-heavy turns.
   // Sonnet 5.5 skips up-front thinking ("between_tools") and only jots notes between actions.
-  const speed = model === "claude-sonnet-5-5" ? { thinking: { type: "between_tools" } } : {};
+  const speed = () => (model === "claude-sonnet-5-5" ? { thinking: { type: "between_tools" } } : {});
   // Opus routes classifier refusals to a fallback model server-side (not offered on other tiers).
-  const opus = model.startsWith("claude-opus");
+  const opus = () => model.startsWith("claude-opus");
   // Sonnet does the work; Opus 5.5 advises on plans (at most twice a request).
-  let advise = !opus && model.startsWith("claude-sonnet-5-5");
+  let advise = route.advise;
   const advisor = { type: "advisor_20260301", name: "advisor", model: "claude-opus-5-5", max_uses: 2, max_tokens: 1200, caching: { type: "ephemeral" } };
-  const betas = () => [...(opus ? ["server-side-fallback-2026-07-01"] : []), ...(advise ? ["advisor-tool-2026-03-01"] : [])];
-  const fallback = opus ? { fallbacks: "default" } : {};
-  const effort = (env.ASSISTANT_EFFORT || "low") as "low" | "medium" | "high";
+  const betas = () => [...(opus() ? ["server-side-fallback-2026-07-01"] : []), ...(advise ? ["advisor-tool-2026-03-01"] : [])];
+  const fallback = () => (opus() ? { fallbacks: "default" } : {});
+  const effort = route.effort;
 
   // Where the time goes, per run (wrangler tail shows it).
-  const said = history[history.length - 1]?.text ?? "";
   const timing = { start: Date.now(), model: [] as number[], tools: [] as string[] };
-  const log = () => console.log(JSON.stringify({ run: "assistant", ms: Date.now() - timing.start, model: timing.model, tools: timing.tools }));
+  // What it cost, per run: tokens by kind (fresh input, cache writes, cache reads, output).
+  // "other" is anything billed at another model's rate (the advisor), keyed by model.
+  const spent = { turns: 0, in: 0, write: 0, read: 0, out: 0, peak: 0, other: {} as Record<string, { in: number; out: number }> };
+  const tally = (u: any) => {
+    if (!u) return;
+    const sent = (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0);
+    spent.turns++;
+    spent.in += u.input_tokens ?? 0;
+    spent.write += u.cache_creation_input_tokens ?? 0;
+    spent.read += u.cache_read_input_tokens ?? 0;
+    spent.out += u.output_tokens ?? 0;
+    spent.peak = Math.max(spent.peak, sent); // the biggest context of the run
+    for (const it of Array.isArray(u.iterations) ? u.iterations : []) {
+      if (!it?.model || it.model === model) continue;
+      const o = (spent.other[it.model] ??= { in: 0, out: 0 });
+      o.in += (it.input_tokens ?? 0) + (it.cache_creation_input_tokens ?? 0) + (it.cache_read_input_tokens ?? 0);
+      o.out += it.output_tokens ?? 0;
+    }
+  };
+  const log = () => console.log(JSON.stringify({ run: "assistant", user: userId, size: route.size, model, ms: Date.now() - timing.start, turns: timing.model, tools: timing.tools, tokens: spent }));
 
+  // However the run ends (answer, question, step limit, Stop, error), its cost is logged.
+  try {
   for (let turn = 0; turn < maxTurns; turn++) {
+    // Not so quick after all: hand over to the main model for the rest.
+    if (route.size === "quick" && model !== main && turn >= QUICK_TURNS) model = main;
     const params = {
       model,
       max_tokens: 4000,
@@ -329,8 +384,8 @@ async function runAgent(
       // Tools + system + history are re-sent every turn: cache the prefix (reads cost ~10%).
       cache_control: { type: "ephemeral" },
       output_config: { effort },
-      ...speed,
-      ...fallback,
+      ...speed(),
+      ...fallback(),
       ...(betas().length ? { betas: betas() } : {}),
     } as unknown as Anthropic.Beta.MessageCreateParamsStreaming;
     const tm = Date.now();
@@ -348,6 +403,7 @@ async function runAgent(
       throw e;
     }
     timing.model.push(Date.now() - tm);
+    tally(message.usage);
     // A server tool (the advisor) can pause a long turn: just continue it.
     if (message.stop_reason === "pause_turn") {
       messages.push({ role: "assistant", content: message.content });
@@ -365,7 +421,6 @@ async function runAgent(
       const input = (ask.input ?? {}) as { question?: unknown; options?: unknown };
       const options = Array.isArray(input.options) ? input.options.map((o) => String(o).slice(0, 40)).slice(0, 4) : [];
       if (options.length) await onChoices(options);
-      log();
       return typeof input.question === "string" && input.question.trim() ? input.question.trim() : "Which one?";
     }
     if (toolUses.length) {
@@ -373,7 +428,6 @@ async function runAgent(
       if (note) await onThought(note);
     }
     if (toolUses.length === 0) {
-      log();
       return (
         message.content
           .filter((b): b is Anthropic.Beta.BetaTextBlock => b.type === "text")
@@ -391,6 +445,13 @@ async function runAgent(
     // the order the calls were made.
     const runOne = async (use: Anthropic.Beta.BetaToolUseBlock): Promise<Anthropic.Beta.BetaToolResultBlockParam> => {
       const input = (use.input ?? {}) as Record<string, unknown>;
+      // Its own memory of past jobs: answered here, no device involved.
+      if (use.name === "recall") {
+        await onStep("Remembering…");
+        const jobs = await hub(env, userId).findJobs(String(input.query ?? ""));
+        const found = jobs.map((j) => `${ago(j.at)}: asked "${j.asked}"${j.did ? `; did: ${j.did}` : ""}${j.reply ? `; answer: ${j.reply}` : ""}${j.outcome === "done" ? "" : ` (${j.outcome})`}`);
+        return { type: "tool_result", tool_use_id: use.id, content: found.length ? found.join("\n") : "Nothing in past jobs matches." };
+      }
       const invalid = validate(use.name, input);
       if (invalid) return { type: "tool_result", tool_use_id: use.id, content: invalid, is_error: true };
       // The island shows the model's own plan, not clicks: only the short label goes out.
@@ -401,6 +462,10 @@ async function runAgent(
       timing.tools.push(`${use.name}:${Date.now() - t1}${result.isError ? "!" : ""}`);
       // The API only allows text in a failed tool result: drop any screenshot from errors.
       const failed = result.isError ?? false;
+      if (use.name === "phone_act" || use.name === "pc_act") {
+        const why = failed ? result.content.filter((c) => c.type === "text").map((c) => (c as { text: string }).text).join("\n").split("\n").filter((l) => /^(✗|stopped|[A-Z_]{4,}:)/.test(l)).slice(0, 3).join(" ") : "";
+        run.trail.push(`${use.name}: ${(planOf(use.name, input as Record<string, any>) ?? []).join(" > ")}${failed ? ` ✗ ${why || "failed"}` : ""}`.slice(0, 400));
+      }
       const content = failed
         ? result.content.filter((c) => c.type === "text").map((c) => ({ type: "text" as const, text: (c as { text: string }).text })).concat(
             result.content.some((c) => c.type !== "text") ? [{ type: "text" as const, text: "(screenshot omitted)" }] : [],
@@ -416,6 +481,9 @@ async function runAgent(
     messages.push({ role: "user", content: toolUses.map((u) => byId.get(u.id)!) });
   }
   return `I hit the ${maxTurns}-step limit. Say "continue" and I'll pick up from here (or raise Steps per task in Settings).`;
+  } finally {
+    log();
+  }
 }
 
 /** Eager input streaming means the server no longer validates inputs: check the essentials here. */
