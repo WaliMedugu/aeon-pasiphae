@@ -56,7 +56,7 @@ class _LearnedScreenState extends State<LearnedScreen> {
                 controller: appBox,
                 autofocus: true,
                 textCapitalization: TextCapitalization.words,
-                style: const TextStyle(color: Orbit.ink),
+                style: TextStyle(color: Orbit.ink),
                 decoration: const InputDecoration(hintText: 'App, e.g. WhatsApp'),
               ),
             TextField(
@@ -64,7 +64,7 @@ class _LearnedScreenState extends State<LearnedScreen> {
               autofocus: !askApp,
               maxLines: 4,
               minLines: 2,
-              style: const TextStyle(color: Orbit.ink),
+              style: TextStyle(color: Orbit.ink),
               decoration: InputDecoration(hintText: hint),
             ),
           ],
@@ -113,120 +113,100 @@ class _LearnedScreenState extends State<LearnedScreen> {
     }
     final apps = byApp.keys.toList()..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
 
-    return Scaffold(
-      body: OrbitBackground(
-        child: SafeArea(
-          child: RefreshIndicator(
-            onRefresh: _load,
-            child: ListView(
-              padding: const EdgeInsets.fromLTRB(20, 8, 20, 60),
-              children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(0, 10, 0, 6),
-                  child: Row(
+    Widget remove(VoidCallback onTap) => IconCircle(icon: Ic.close, size: 44, color: Orbit.inkFaint, tooltip: 'Remove', onTap: onTap);
+
+    return SubPage(
+      title: 'Learned routes',
+      trailing: [IconCircle(icon: Ic.add, tooltip: 'Teach a route', onTap: _addSkill)],
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(4, 4, 4, 0),
+          child: Text('Pasiphae writes these as it works, so it’s quicker next time. They’re yours: tap one to change it, or remove it.', style: t.bodyMedium),
+        ),
+        if (d == null)
+          Padding(
+            padding: const EdgeInsets.only(top: 60),
+            child: Center(
+              child: _failed
+                  ? TextButton(onPressed: _load, child: const Text('Couldn’t load. Try again'))
+                  : const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2)),
+            ),
+          )
+        else ...[
+          // ── skills ──
+          const SectionLabel('How your apps work'),
+          if (apps.isEmpty)
+            GlassCard(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+              child: OrbitRow(
+                icon: Ic.route,
+                title: 'Nothing yet',
+                subtitle: 'After a job that takes a few tries, the way that worked is saved here.',
+                trailing: TextButton(onPressed: _addSkill, child: const Text('Add')),
+              ),
+            ),
+          for (final app in apps) ...[
+            Padding(
+              padding: const EdgeInsets.fromLTRB(4, 6, 4, 8),
+              child: Semantics(
+                header: true,
+                child: Text(app, style: TextStyle(fontSize: 15, fontWeight: FontWeight.w500, color: Orbit.ink)),
+              ),
+            ),
+            GlassCard(
+              padding: const EdgeInsets.fromLTRB(16, 2, 4, 2),
+              child: Column(
+                children: [
+                  for (final (i, s) in byApp[app]!)
+                    OrbitRow(
+                      dense: true,
+                      title: s.note,
+                      subtitle: s.lesson ? 'From a job that went wrong' : null,
+                      onTap: () => _editSkill(i, s),
+                      trailing: remove(() => _change(kind: 'skill', op: 'remove', index: i)),
+                    ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 14),
+          ],
+
+          // ── profile ──
+          SectionLabel('About you', trailing: IconCircle(icon: Ic.add, size: 44, color: Orbit.inkSoft, tooltip: 'Add something about you', onTap: _addProfile)),
+          GlassCard(
+            padding: EdgeInsets.fromLTRB(16, 2, d.profile.isEmpty ? 16 : 4, 2),
+            child: d.profile.isEmpty
+                ? const OrbitRow(icon: Ic.user, title: 'Nothing yet', subtitle: 'People, projects and preferences you mention are kept here.')
+                : Column(
                     children: [
-                      IconCircle(icon: Ic.back, tooltip: 'Back', onTap: () => Navigator.of(context).pop()),
-                      const SizedBox(width: 14),
-                      Expanded(child: Text('What I learned', style: t.titleLarge)),
+                      for (final (i, n) in d.profile.indexed)
+                        OrbitRow(
+                          dense: true,
+                          title: n,
+                          onTap: () => _editProfile(i, n),
+                          trailing: remove(() => _change(kind: 'profile', op: 'remove', index: i)),
+                        ),
                     ],
                   ),
-                ),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(4, 8, 4, 0),
-                  child: Text('Pasiphae writes these as it works, so it’s quicker next time. They’re yours: tap one to change it, or remove it.', style: t.bodyMedium),
-                ),
-                if (d == null)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 60),
-                    child: Center(
-                      child: _failed
-                          ? TextButton(onPressed: _load, child: const Text('Couldn’t load. Try again'))
-                          : const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2)),
-                    ),
-                  )
-                else ...[
-                  // ── skills ──
-                  SectionLabel('How your apps work', trailing: GestureDetector(onTap: _addSkill, child: const Icon(Ic.add, size: 20, color: Orbit.violet))),
-                  if (apps.isEmpty)
-                    const GlassCard(
-                      padding: EdgeInsets.fromLTRB(16, 6, 8, 6),
-                      child: OrbitRow(icon: Ic.bolt, title: 'Nothing yet', subtitle: 'After a job that takes a few tries, the way that worked is saved here.'),
-                    ),
-                  for (final app in apps) ...[
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
-                      child: Text(app, style: const TextStyle(fontFamily: Orbit.mono, fontSize: 12, color: Orbit.inkSoft)),
-                    ),
-                    GlassCard(
-                      padding: const EdgeInsets.fromLTRB(16, 6, 8, 6),
-                      child: Column(
-                        children: [
-                          for (final (n, (i, s)) in byApp[app]!.indexed) ...[
-                            if (n > 0) const Divider(),
-                            OrbitRow(
-                              dense: true,
-                              title: s.note,
-                              subtitle: s.lesson ? 'From a job that went wrong' : null,
-                              onTap: () => _editSkill(i, s),
-                              trailing: IconButton(
-                                icon: const Icon(Ic.close, size: 18, color: Orbit.inkFaint),
-                                tooltip: 'Remove',
-                                onPressed: () => _change(kind: 'skill', op: 'remove', index: i),
-                              ),
-                            ),
-                          ],
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                  ],
-
-                  // ── profile ──
-                  SectionLabel('About you', trailing: GestureDetector(onTap: _addProfile, child: const Icon(Ic.add, size: 20, color: Orbit.violet))),
-                  GlassCard(
-                    padding: const EdgeInsets.fromLTRB(16, 6, 8, 6),
-                    child: d.profile.isEmpty
-                        ? const OrbitRow(icon: Ic.user, title: 'Nothing yet', subtitle: 'People, projects and preferences you mention are kept here.')
-                        : Column(
-                            children: [
-                              for (final (i, n) in d.profile.indexed) ...[
-                                if (i > 0) const Divider(),
-                                OrbitRow(
-                                  dense: true,
-                                  title: n,
-                                  onTap: () => _editProfile(i, n),
-                                  trailing: IconButton(
-                                    icon: const Icon(Ic.close, size: 18, color: Orbit.inkFaint),
-                                    tooltip: 'Remove',
-                                    onPressed: () => _change(kind: 'profile', op: 'remove', index: i),
-                                  ),
-                                ),
-                              ],
-                            ],
-                          ),
-                  ),
-
-                  // ── the conversation so far ──
-                  if (d.summary.isNotEmpty) ...[
-                    const SectionLabel('Earlier in this chat'),
-                    GlassCard(
-                      padding: const EdgeInsets.fromLTRB(18, 16, 18, 16),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(d.summary, style: t.bodyMedium),
-                          const SizedBox(height: 10),
-                          const Text('Clear chat (on the Ask tab) forgets this.', style: TextStyle(fontSize: 12, color: Orbit.inkFaint)),
-                        ],
-                      ),
-                    ),
-                  ],
-                ],
-              ],
-            ),
           ),
-        ),
-      ),
+
+          // ── the conversation so far, in Pasiphae's own words ──
+          if (d.summary.isNotEmpty) ...[
+            const SectionLabel('Earlier in this chat'),
+            GlassCard(
+              padding: const EdgeInsets.fromLTRB(18, 16, 18, 16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(d.summary, style: Orbit.voice.copyWith(fontSize: 16)),
+                  const SizedBox(height: 10),
+                  Text('A new task forgets this.', style: TextStyle(fontSize: 13, color: Orbit.inkFaint)),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ],
     );
   }
 }

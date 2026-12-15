@@ -5,6 +5,20 @@ import 'package:flutter/services.dart';
 
 import 'engine.dart';
 
+/// Calls the native side makes into Dart on "pasiphae/core" (a channel has one
+/// handler, so everyone who listens registers here).
+abstract final class CoreEvents {
+  static final _handlers = <String, Future<Object?> Function(Object? args)>{};
+  static bool _installed = false;
+
+  static void on(String method, Future<Object?> Function(Object? args) handler) {
+    _handlers[method] = handler;
+    if (_installed) return;
+    _installed = true;
+    const MethodChannel('pasiphae/core').setMethodCallHandler((call) async => _handlers[call.method]?.call(call.arguments));
+  }
+}
+
 /// True in the Windows app (the core is the Pasiphae engine, not Kotlin).
 final bool onPc = Platform.isWindows;
 
@@ -71,6 +85,7 @@ class CoreApi {
   Future<void> openAccessibilitySettings() => _b.invokeMethod('openAccessibilitySettings');
   Future<void> openNotificationAccessSettings() => _b.invokeMethod('openNotificationAccessSettings');
   Future<void> requestBatteryExemption() => _b.invokeMethod('requestBatteryExemption');
+  Future<void> openFilesAccessSettings() => _b.invokeMethod('openFilesAccessSettings');
   Future<void> requestNotificationPermission() => _b.invokeMethod('requestNotificationPermission');
   Future<void> openAppSettings() => _b.invokeMethod('openAppSettings');
 
@@ -107,6 +122,22 @@ class CoreApi {
 
   Future<void> notifyReply(String text) => _b.invokeMethod('notifyReply', {'text': text});
   Future<void> setPaused(bool paused) => _b.invokeMethod('setPaused', {'paused': paused});
+
+  /// Stop: whatever the phone is doing for Pasiphae is cut off where it stands.
+  Future<void> halt() async {
+    if (onPc) return;
+    try {
+      await _b.invokeMethod('halt');
+    } catch (_) {}
+  }
+
+  /// A new request: the phone takes calls again after a Stop.
+  Future<void> clearHalt() async {
+    if (onPc) return;
+    try {
+      await _b.invokeMethod('clearHalt');
+    } catch (_) {}
+  }
   Future<void> setDevLink(bool enabled) => _b.invokeMethod('setDevLink', {'enabled': enabled});
 
   Future<List<AppTrust>> apps() async {
@@ -168,6 +199,7 @@ class CoreStatus {
     required this.devLinkEnabled,
     required this.notificationAccess,
     required this.batteryExempt,
+    this.filesAccess = false,
     required this.notificationsAllowed,
     required this.notificationPermission,
     required this.defaultTrust,
@@ -196,6 +228,7 @@ class CoreStatus {
         devLinkEnabled: m['devLinkEnabled'] != false,
         notificationAccess: m['notificationAccess'] == true,
         batteryExempt: m['batteryExempt'] == true,
+        filesAccess: m['filesAccess'] == true,
         notificationsAllowed: m['notificationsAllowed'] != false,
         notificationPermission: m['notificationPermission'] != false,
         defaultTrust: TrustLevel.of('${m['defaultTrust']}') ?? TrustLevel.ask,
@@ -224,6 +257,9 @@ class CoreStatus {
   final bool devLinkEnabled;
   final bool notificationAccess;
   final bool batteryExempt;
+
+  /// "All files access": lets Pasiphae open saved voice notes to transcribe them.
+  final bool filesAccess;
   final bool notificationsAllowed;
   final bool notificationPermission;
   final TrustLevel defaultTrust;

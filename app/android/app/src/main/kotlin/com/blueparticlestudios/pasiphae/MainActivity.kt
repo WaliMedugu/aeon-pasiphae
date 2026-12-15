@@ -12,6 +12,7 @@ import android.provider.Settings
 import com.blueparticlestudios.pasiphae.core.Core
 import com.blueparticlestudios.pasiphae.core.PasiphaeService
 import com.blueparticlestudios.pasiphae.core.act.Apps
+import com.blueparticlestudios.pasiphae.core.act.AssistIsland
 import com.blueparticlestudios.pasiphae.core.link.Pairing
 import com.blueparticlestudios.pasiphae.core.notify.PasiphaeNotifications
 import com.blueparticlestudios.pasiphae.core.safety.SafetyGate
@@ -35,6 +36,29 @@ import kotlinx.serialization.json.longOrNull
  * works without this screen; Flutter only shows and changes settings.
  */
 open class MainActivity : FlutterActivity() {
+
+    companion object {
+        /** The Pasiphae app's channel while it's alive (for the island's buttons). */
+        @Volatile var appChannel: java.lang.ref.WeakReference<MethodChannel?>? = null
+    }
+
+    /** The island's buttons, for a task the app started: they answer to the app. */
+    private val appIsland: AssistIsland.Listener by lazy {
+        val app = applicationContext
+        fun toApp(method: String, arg: Any? = null) = appChannel?.get()?.invokeMethod(method, arg)
+        fun openApp() = app.startActivity(
+            android.content.Intent(app, MainActivity::class.java)
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT),
+        )
+        object : AssistIsland.Listener {
+            override fun onStop() { toApp("islandStop") }
+            override fun onOpen() { AssistIsland.hide(); openApp() }
+            override fun onClose() { toApp("islandClose"); AssistIsland.hide() }
+            override fun onContinue() { toApp("islandContinue") }
+            override fun onChoice(text: String) { toApp("islandChoice", text) }
+            override fun onOther() { AssistIsland.hide(); openApp() }
+        }
+    }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var core: MethodChannel? = null
@@ -82,6 +106,9 @@ open class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         core = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "pasiphae/core")
+        // The app's own channel (not the power-button bar's): the island reports here
+        // for tasks started inside the app.
+        if (this::class == MainActivity::class) appChannel = java.lang.ref.WeakReference(core)
         core!!.setMethodCallHandler { call, result ->
             try {
                 handle(call, result)
@@ -106,6 +133,34 @@ open class MainActivity : FlutterActivity() {
                 @Suppress("BatteryLife")
                 val i = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))
                 try { startActivity(i) } catch (e: Exception) { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
+                result.success(null)
+            }
+            // A task started inside the app shows on the island too, above whatever app it's using.
+            "island" -> {
+                AssistIsland.raisedBy = "app"
+                AssistIsland.appListener = appIsland
+                val state = when (call.argument<String>("state")) {
+                    "done" -> AssistIsland.State.DONE
+                    "error" -> AssistIsland.State.ERROR
+                    else -> AssistIsland.State.WORKING
+                }
+                result.success(
+                    AssistIsland.show(
+                        call.argument<String>("text").orEmpty(), state, 0,
+                        log = call.argument<List<String>>("log") ?: emptyList(),
+                        plan = call.argument<List<String>>("plan") ?: emptyList(),
+                        canContinue = call.argument<Boolean>("canContinue") ?: false,
+                        choices = call.argument<List<String>>("choices") ?: emptyList(),
+                    ),
+                )
+            }
+            "islandHide" -> {
+                if (AssistIsland.raisedBy == "app") { AssistIsland.hide(); AssistIsland.releaseDriving() }
+                result.success(null)
+            }
+            "openFilesAccessSettings" -> {
+                val i = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName"))
+                try { startActivity(i) } catch (e: Exception) { startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)) }
                 result.success(null)
             }
             "requestNotificationPermission" -> {
@@ -152,6 +207,8 @@ open class MainActivity : FlutterActivity() {
             }
             "notifyReply" -> { notifyReply(call.argument<String>("text").orEmpty()); result.success(null) }
             "setPaused" -> { Core.setPaused(call.argument<Boolean>("paused") == true); result.success(null) }
+            "halt" -> { Core.halt(); result.success(null) }
+            "clearHalt" -> { Core.clearHalt(); result.success(null) }
             "setDevLink" -> {
                 Core.config.devLinkEnabled = call.argument<Boolean>("enabled") == true
                 result.success(null)
@@ -235,6 +292,7 @@ open class MainActivity : FlutterActivity() {
             "devLinkEnabled" to Core.config.devLinkEnabled,
             "notificationAccess" to (PasiphaeNotifications.instance != null || notificationAccessGranted()),
             "batteryExempt" to power.isIgnoringBatteryOptimizations(packageName),
+            "filesAccess" to android.os.Environment.isExternalStorageManager(),
             "notificationsAllowed" to nm.areNotificationsEnabled(),
             "notificationPermission" to (Build.VERSION.SDK_INT < 33 || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED),
             "defaultTrust" to Core.config.defaultTrust.id,

@@ -64,6 +64,8 @@ class PasiphaeService : AccessibilityService() {
         dispatcher = Dispatcher(this)
         if (Core.config.devLinkEnabled) devLink = DevLink(dispatcher).also { it.start() }
         Core.link = RelayLink(this, dispatcher).also { it.start() }
+        // Warm the power-button bar a moment after start-up (not during it).
+        android.os.Handler(mainLooper).postDelayed({ com.blueparticlestudios.pasiphae.SheetEngine.warm(this) }, 4_000)
         status = StatusNotifier(this)
         Core.onPausedChanged = { refreshStatus() }
         instance = this
@@ -124,6 +126,8 @@ class PasiphaeService : AccessibilityService() {
             if (volumeDowns.size >= 3 && !Core.config.paused) {
                 volumeDowns.clear()
                 Core.setPaused(true)
+                // And stop what's running right now (a touch mid-way, a wait), not just the next step.
+                Core.halt()
                 Log.i(TAG, "paused by volume-down ×3")
             }
         }

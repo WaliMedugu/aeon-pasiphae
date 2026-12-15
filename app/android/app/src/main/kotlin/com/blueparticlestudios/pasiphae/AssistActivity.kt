@@ -68,6 +68,7 @@ class AssistActivity : MainActivity() {
 
         // The same liquid glass as the island, drawn natively behind the Flutter UI.
         val content = findViewById<android.widget.FrameLayout>(android.R.id.content)
+        com.blueparticlestudios.pasiphae.core.act.Vellum.sync(this)
         glass = GlassCard(this).apply { cornerRadius = dp(BAR_DP).toFloat() / 2f }
         content.addView(glass, 0, android.widget.FrameLayout.LayoutParams(-1, -1))
     }
@@ -196,6 +197,7 @@ object SheetEngine {
                 toDart("open")
             }
             override fun onClose() {
+                toDart("hush")
                 AssistIsland.hide()
                 bar?.finishAndRemoveTask()
             }
@@ -212,6 +214,18 @@ object SheetEngine {
         return e
     }
 
+    /**
+     * Start the bar's engine ahead of time, so the first long-press after a
+     * restart opens and listens at once instead of waiting for Flutter to boot.
+     * Only when Pasiphae is the phone's assistant (otherwise the bar never opens).
+     */
+    fun warm(context: Context) {
+        if (engine != null) return
+        val roles = context.getSystemService(android.app.role.RoleManager::class.java)
+        if (!roles.isRoleHeld(android.app.role.RoleManager.ROLE_ASSISTANT)) return
+        try { get(context) } catch (_: Exception) {}
+    }
+
     fun toDart(method: String) {
         channel?.invokeMethod(method, null)
     }
@@ -225,6 +239,7 @@ object SheetEngine {
         when (call.method) {
             // Hand over to the island and step behind your app so Pasiphae can work there.
             "island" -> {
+                AssistIsland.raisedBy = "sheet"
                 val text = call.argument<String>("text").orEmpty()
                 val state = when (call.argument<String>("state")) {
                     "done" -> AssistIsland.State.DONE
@@ -245,6 +260,8 @@ object SheetEngine {
                 )
             }
             "toBack" -> { bar?.moveTaskToBack(true); result.success(null) }
+            // Is the bar's window on screen? (The engine also runs, warm, without one.)
+            "hasBar" -> result.success(bar != null)
             // How the bar was opened: "type" (keyboard, no microphone) or "voice". Read once.
             "openMode" -> {
                 val i = bar?.intent
@@ -255,6 +272,7 @@ object SheetEngine {
             // Back over your app (after a spoken answer, to hear your reply).
             "front" -> {
                 AssistIsland.hide()
+                AssistIsland.releaseDriving()
                 showBar()
                 result.success(null)
             }
@@ -270,6 +288,7 @@ object SheetEngine {
             }
             "close" -> {
                 AssistIsland.hide()
+                AssistIsland.releaseDriving()
                 bar?.finishAndRemoveTask()
                 result.success(null)
             }

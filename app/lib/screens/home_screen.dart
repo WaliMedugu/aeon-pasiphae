@@ -3,15 +3,16 @@ import 'package:flutter/services.dart';
 
 import '../account.dart';
 import '../core_api.dart';
+import '../ui/icons.dart';
 import '../ui/orb.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
 import 'onboarding.dart';
 import 'pair_sheet.dart';
-import '../ui/icons.dart';
 
-/// The moon, the state in plain words, one-tap Pause, what Claude just did,
-/// and whatever setup is left. Everything you need at a glance.
+/// The Status page: the moon and its state in plain words, one-tap Pause, anything
+/// waiting for you, what's left to set up, what Claude just did, and how to stop it.
+/// It sits inside the shell, which already draws the title and the menu button.
 class HomeScreen extends StatelessWidget {
   const HomeScreen({
     super.key,
@@ -30,55 +31,75 @@ class HomeScreen extends StatelessWidget {
   final VoidCallback onChanged;
   final VoidCallback onOpenActivity;
   final VoidCallback? onAsk;
+
+  /// Kept for callers; the account now lives in the sidebar.
   final VoidCallback? onProfile;
 
   @override
   Widget build(BuildContext context) {
     final s = status;
     if (s == null) return const Center(child: CircularProgressIndicator());
-    final view = _StateView.of(s);
+    final view = StateView.of(s);
     final t = Theme.of(context).textTheme;
     return ListView(
-      padding: const EdgeInsets.fromLTRB(20, 8, 20, 120),
+      padding: EdgeInsets.fromLTRB(20, 8, 20, 40 + MediaQuery.paddingOf(context).bottom),
       children: [
-        _TopBar(status: s, onProfile: onProfile),
-        const SizedBox(height: 4),
-        Center(child: PresenceOrb(state: view.orb, size: 250)),
-        AnimatedSwitcher(
-          duration: const Duration(milliseconds: 300),
-          child: Column(
-            key: ValueKey(view.title),
-            children: [
-              Text(view.title, style: t.displaySmall, textAlign: TextAlign.center),
-              const SizedBox(height: 10),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 12),
-                child: Text(view.body, style: t.bodyLarge, textAlign: TextAlign.center),
-              ),
-            ],
+        Center(child: PresenceOrb(state: view.orb, size: 160)),
+        const SizedBox(height: 8),
+        Semantics(
+          liveRegion: true,
+          child: AnimatedSwitcher(
+            duration: const Duration(milliseconds: 300),
+            child: Column(
+              key: ValueKey(view.title),
+              children: [
+                Semantics(header: true, child: Text(view.title, style: t.headlineMedium, textAlign: TextAlign.center)),
+                const SizedBox(height: 8),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  child: Text(view.body, style: t.bodyLarge, textAlign: TextAlign.center),
+                ),
+              ],
+            ),
           ),
         ),
-        const SizedBox(height: 26),
-        if (s.serviceOn) _PauseButton(api: api, paused: s.paused, onChanged: onChanged),
-        const SizedBox(height: 14),
-        _QuickStart(onAsk: onAsk, onActivity: onOpenActivity),
+        const SizedBox(height: 24),
+        if (s.serviceOn) PauseButton(api: api, paused: s.paused, onChanged: onChanged),
         if (s.pendingApprovals > 0) ...[
-          const SizedBox(height: 14),
+          const SizedBox(height: 12),
           _ApprovalsBanner(api: api, count: s.pendingApprovals),
         ],
         _Checklist(api: api, status: s, onChanged: onChanged),
-        if (recent.isNotEmpty) ...[
-          SectionLabel('Now', trailing: GestureDetector(onTap: onOpenActivity, child: Text('All activity', style: t.bodySmall?.copyWith(color: Orbit.violet)))),
-          _NowFeed(entries: recent),
-        ],
+        SectionLabel(
+          'Now',
+          trailing: recent.isEmpty
+              ? null
+              : TextButton(
+                  onPressed: onOpenActivity,
+                  style: TextButton.styleFrom(minimumSize: const Size(44, 44), padding: const EdgeInsets.symmetric(horizontal: 8)),
+                  child: const Text('All activity'),
+                ),
+        ),
+        if (recent.isNotEmpty)
+          _NowFeed(entries: recent)
+        else
+          GlassCard(
+            padding: const EdgeInsets.fromLTRB(16, 4, 12, 4),
+            child: OrbitRow(
+              icon: Ic.ask,
+              title: 'Nothing yet',
+              subtitle: 'Ask Pasiphae something and each step shows up here.',
+              onTap: onAsk,
+            ),
+          ),
         const SectionLabel('Stop Claude instantly'),
         GlassCard(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+          padding: const EdgeInsets.fromLTRB(16, 6, 16, 6),
           child: Column(
             children: const [
               OrbitRow(dense: true, icon: Ic.pauseCircle, title: 'Pause here, or in the Pasiphae notification'),
-              OrbitRow(dense: true, icon: Ic.volume, title: 'Volume-down three times quickly', subtitle: 'Works from any app on most phones. Try it once on yours.'),
-              OrbitRow(dense: true, icon: Ic.frame, title: 'A violet glow around the screen means Claude is acting'),
+              OrbitRow(dense: true, icon: Ic.volume, title: 'Press volume down three times, quickly', subtitle: 'Works from any app on most phones. Try it once on yours.'),
+              OrbitRow(dense: true, icon: Ic.frame, title: 'A blue line around the screen means Claude has the controls'),
             ],
           ),
         ),
@@ -87,103 +108,32 @@ class HomeScreen extends StatelessWidget {
   }
 }
 
-class _StateView {
-  const _StateView(this.orb, this.title, this.body);
+class StateView {
+  const StateView(this.orb, this.title, this.body);
 
   final OrbState orb;
   final String title;
   final String body;
 
-  static _StateView of(CoreStatus s) {
-    if (!s.serviceOn) return const _StateView(OrbState.off, 'Asleep', 'Turn on Pasiphae in Accessibility settings to wake it.');
-    if (s.paused) return _StateView(OrbState.paused, 'Paused', 'Pasiphae can’t touch this $thisDevice until you resume.');
-    if (s.acting) return const _StateView(OrbState.acting, 'Claude is acting', 'Watch the screen, or pause any time.');
+  static StateView of(CoreStatus s) {
+    if (!s.serviceOn) return const StateView(OrbState.off, 'Asleep', 'Turn on Pasiphae in Accessibility settings to wake it.');
+    if (s.paused) return StateView(OrbState.paused, 'Paused', 'Nothing on this $thisDevice will be touched until you resume.');
+    if (s.acting) return const StateView(OrbState.acting, 'Claude is acting', 'Watch the screen, or pause any time.');
     if (s.relayState == RelayState.online) {
-      return _StateView(OrbState.ready, 'Ready', onPc ? 'Ask below, from your phone, or use Claude from anywhere.' : 'Ask below, hold the power button, or use Claude from anywhere.');
+      return StateView(OrbState.ready, 'Ready', onPc ? 'Ask in the chat, from your phone, or use Claude from anywhere.' : 'Ask in the chat, hold the power button, or use Claude from anywhere.');
     }
-    if (s.relayState == RelayState.connecting) return const _StateView(OrbState.offline, 'Connecting', 'Reaching Pasiphae…');
-    if (s.paired) return _StateView(OrbState.offline, 'Out of range', s.relayError ?? 'Can’t reach your relay. Retrying by itself.');
-    if (s.devLink) return const _StateView(OrbState.ready, 'USB only', 'Claude Code on your computer can use this phone. Pair a relay to use it from anywhere.');
-    return _StateView(OrbState.offline, 'Not linked', onPc ? 'Link this computer to your Pasiphae account to use it.' : 'Sign in to use Pasiphae from anywhere: here, or from Claude.');
+    if (s.relayState == RelayState.connecting) return const StateView(OrbState.offline, 'Connecting', 'Reaching Pasiphae…');
+    if (s.paired) return StateView(OrbState.offline, 'Out of range', s.relayError ?? 'Can’t reach your relay. Retrying by itself.');
+    if (s.devLink) return const StateView(OrbState.ready, 'USB only', 'Claude Code on your computer can use this phone. Pair a relay to use it from anywhere.');
+    return StateView(OrbState.offline, 'Not linked', onPc ? 'Link this computer to your Pasiphae account to use it.' : 'Sign in to use Pasiphae from anywhere: here, or from Claude.');
   }
 }
 
-class _TopBar extends StatelessWidget {
-  const _TopBar({required this.status, this.onProfile});
-
-  final CoreStatus status;
-  final VoidCallback? onProfile;
-
-  @override
-  Widget build(BuildContext context) {
-    final online = status.relayState == RelayState.online && status.serviceOn;
-    return Padding(
-      padding: const EdgeInsets.only(top: 6),
-      child: Row(
-        children: [
-          const LogoMark(size: 34),
-          const SizedBox(width: 10),
-          const Text('Pasiphae', style: TextStyle(color: Orbit.ink, fontSize: 21, fontWeight: FontWeight.w500, letterSpacing: -0.6)),
-          const Spacer(),
-          Pill(
-            online ? 'Linked' : (status.paused ? 'Paused' : (status.paired ? 'Offline' : 'Local')),
-            color: online ? Orbit.mint : (status.paused ? Orbit.amber : Orbit.inkSoft),
-          ),
-          const SizedBox(width: 10),
-          IconCircle(icon: Ic.profile, size: 42, tooltip: 'Profile', onTap: onProfile),
-        ],
-      ),
-    );
-  }
-}
-
-/// Things you can start, lit from inside (like the reference's program cards).
-class _QuickStart extends StatelessWidget {
-  const _QuickStart({this.onAsk, required this.onActivity});
-
-  final VoidCallback? onAsk;
-  final VoidCallback onActivity;
-
-  @override
-  Widget build(BuildContext context) {
-    Widget card(String title, String sub, IconData icon, Color color, VoidCallback? onTap, Alignment blob) => Expanded(
-          child: GlowCard(
-            height: 150,
-            color: color,
-            blobAlignment: blob,
-            onTap: onTap,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Expanded(child: Text(title, style: const TextStyle(fontSize: 16.5, fontWeight: FontWeight.w500, color: Orbit.ink, letterSpacing: -0.3))),
-                    Container(
-                      width: 30,
-                      height: 30,
-                      decoration: BoxDecoration(shape: BoxShape.circle, border: Border.all(color: Colors.white24)),
-                      child: Icon(icon, size: 15, color: Orbit.ink),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 4),
-                Text(sub, style: const TextStyle(fontSize: 12.5, color: Orbit.inkSoft)),
-              ],
-            ),
-          ),
-        );
-    return Row(
-      children: [
-        card('Ask Pasiphae', 'Say or type it', Ic.ask, Orbit.violet, onAsk, const Alignment(0.1, 0.9)),
-        const SizedBox(width: 12),
-        card('What it did', 'Every tap, logged', Ic.activity, Orbit.mint, onActivity, const Alignment(-0.2, 1.0)),
-      ],
-    );
-  }
-}
-
-class _PauseButton extends StatelessWidget {
-  const _PauseButton({required this.api, required this.paused, required this.onChanged});
+/// One move to stop everything. At rest: an ochre outline on a sheet, because it
+/// is the thing that "needs you" if anything goes wrong. Paused: solid woad, to
+/// hand the controls back to Pasiphae.
+class PauseButton extends StatelessWidget {
+  const PauseButton({super.key, required this.api, required this.paused, required this.onChanged});
 
   final CoreApi api;
   final bool paused;
@@ -191,36 +141,39 @@ class _PauseButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final color = paused ? Orbit.violet : Orbit.amber;
+    final fg = paused ? Orbit.moon : Orbit.amber;
+    final label = paused ? 'Resume Pasiphae' : 'Pause Pasiphae';
+    final shape = RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(12),
+      side: BorderSide(color: paused ? Orbit.violet : Orbit.amber.withValues(alpha: 0.7)),
+    );
     return Semantics(
       button: true,
-      label: paused ? 'Resume Pasiphae' : 'Pause Pasiphae',
-      child: GestureDetector(
-        onTap: () async {
-          HapticFeedback.heavyImpact();
-          await api.setPaused(!paused);
-          onChanged();
-        },
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 320),
-          curve: Curves.easeOutCubic,
-          height: 64,
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(32),
-            color: color.withValues(alpha: paused ? 1 : 0.12),
-            border: Border.all(color: color.withValues(alpha: 0.6)),
-            boxShadow: [BoxShadow(color: color.withValues(alpha: paused ? 0.35 : 0.12), blurRadius: 28, spreadRadius: -6)],
-          ),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(paused ? Ic.play : Ic.pause, color: paused ? Orbit.space : Orbit.amber, size: 26),
-              const SizedBox(width: 10),
-              Text(
-                paused ? 'Resume Pasiphae' : 'Pause Pasiphae',
-                style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600, color: paused ? Orbit.space : Orbit.amber),
-              ),
-            ],
+      label: label,
+      excludeSemantics: true,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 240),
+        curve: Curves.easeOutCubic,
+        height: 52,
+        decoration: ShapeDecoration(color: paused ? Orbit.violet : Orbit.spaceHigh, shape: shape),
+        child: Material(
+          type: MaterialType.transparency,
+          shape: shape,
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: () async {
+              HapticFeedback.heavyImpact();
+              await api.setPaused(!paused);
+              onChanged();
+            },
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(paused ? Ic.play : Ic.pause, color: fg, size: 22),
+                const SizedBox(width: 10),
+                Text(label, style: TextStyle(fontSize: 16, fontWeight: FontWeight.w500, letterSpacing: -0.2, color: fg)),
+              ],
+            ),
           ),
         ),
       ),
@@ -236,18 +189,22 @@ class _ApprovalsBanner extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return GlassCard(
-      tint: Orbit.amber,
-      onTap: () async {
-        final list = await api.approvals();
-        if (list.isNotEmpty) await api.openApproval(list.first.id);
-      },
-      child: OrbitRow(
-        icon: Ic.hand,
-        iconColor: Orbit.amber,
-        title: count == 1 ? 'Claude is waiting for your OK' : '$count requests need your OK',
-        subtitle: 'Tap to review',
-        trailing: const Icon(Ic.chevron, color: Orbit.amber),
+    return Semantics(
+      liveRegion: true,
+      child: GlassCard(
+        tint: Orbit.amber,
+        padding: const EdgeInsets.fromLTRB(16, 4, 12, 4),
+        onTap: () async {
+          final list = await api.approvals();
+          if (list.isNotEmpty) await api.openApproval(list.first.id);
+        },
+        child: OrbitRow(
+          icon: Ic.hand,
+          iconColor: Orbit.amber,
+          title: count == 1 ? 'Claude is waiting for your OK' : '$count requests need your OK',
+          subtitle: 'Tap to review',
+          trailing: Icon(Ic.chevron, size: 18, color: Orbit.amber),
+        ),
       ),
     );
   }
@@ -261,22 +218,32 @@ class _NowFeed extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return GlassCard(
-      padding: const EdgeInsets.fromLTRB(16, 6, 16, 6),
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
       child: Column(
         children: [
           for (final e in entries.take(5))
-            OrbitRow(
-              dense: true,
-              icon: entryIcon(e),
-              iconColor: e.ok ? Orbit.violet : Orbit.rose,
-              title: describe(e),
-              subtitle: detailLine(e),
-              trailing: Text(ago(e.time), style: const TextStyle(fontFamily: Orbit.mono, fontSize: 11, color: Orbit.inkFaint)),
+            MergeSemantics(
+              child: OrbitRow(
+                dense: true,
+                icon: entryIcon(e),
+                iconColor: entryTone(e) ?? Orbit.inkSoft,
+                title: describe(e),
+                subtitle: detailLine(e),
+                trailing: Text(ago(e.time), style: TextStyle(fontFamily: Orbit.mono, fontSize: 12, color: Orbit.inkFaint)),
+              ),
             ),
         ],
       ),
     );
   }
+}
+
+/// The signal colour for an entry, or null when it went fine: ochre when it
+/// waited for your OK, brick when it failed or was stopped.
+Color? entryTone(AuditEntry e) {
+  if (e.error == 'NEEDS_APPROVAL') return Orbit.amber;
+  if (!e.ok || e.error != null) return Orbit.rose;
+  return null;
 }
 
 /// "Tapped “Send” in WhatsApp", "Went to the home screen": activity in plain words.
@@ -351,6 +318,8 @@ IconData opIcon(String op) => switch (op) {
       _ => Ic.dot,
     };
 
+/// What's left to set up, as a grouped list: done steps keep a quiet check, the
+/// rest carry their one action. Gone once everything is done.
 class _Checklist extends StatelessWidget {
   const _Checklist({required this.api, required this.status, required this.onChanged});
 
@@ -376,35 +345,45 @@ class _Checklist extends StatelessWidget {
         }),
       _Step(s.notificationPermission && s.notificationsAllowed, Ic.bell, 'Allow notifications', 'For the Pause button and approval requests.', 'Allow',
           s.notificationPermission ? api.openAppSettings : api.requestNotificationPermission),
-      _Step(s.batteryExempt, Ic.bolt, 'Stay reachable', 'Keeps the link alive with the screen off. On Samsung also set Battery to Unrestricted.', 'Allow', api.requestBatteryExemption),
+      _Step(s.batteryExempt, Ic.bolt, 'Stay reachable', 'Keeps the link alive with the screen off. On Samsung, also set Battery to Unrestricted.', 'Allow', api.requestBatteryExemption),
       _Step(s.notificationAccess, Ic.chat, 'Notification access', 'Read and reply to messages without opening apps. The fastest path.', 'Open', api.openNotificationAccessSettings),
+      _Step(s.filesAccess, Ic.waveform, 'Voice notes', 'Lets Pasiphae open WhatsApp voice notes and tell you what they say. Asks for All files access.', 'Allow', api.openFilesAccessSettings),
     ];
     final done = items.where((i) => i.done).length;
     if (done == items.length) return const SizedBox.shrink();
+    final t = Theme.of(context).textTheme;
+    // Steps left to do first, finished ones after, so the next thing is on top.
+    final ordered = [...items.where((i) => !i.done), ...items.where((i) => i.done)];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        SectionLabel('Setup', trailing: Text('$done of ${items.length}', style: const TextStyle(fontFamily: Orbit.mono, fontSize: 11, color: Orbit.inkSoft))),
+        SectionLabel('Setup', trailing: Text('$done of ${items.length} done', style: TextStyle(fontSize: 13, color: Orbit.inkFaint))),
         GlassCard(
-          padding: const EdgeInsets.fromLTRB(16, 14, 16, 8),
+          padding: const EdgeInsets.fromLTRB(16, 6, 8, 6),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              ClipRRect(
-                borderRadius: BorderRadius.circular(4),
-                child: LinearProgressIndicator(value: done / items.length, minHeight: 4),
-              ),
-              const SizedBox(height: 6),
-              for (final i in items.where((i) => !i.done))
-                OrbitRow(
-                  icon: i.icon,
-                  title: i.title,
-                  subtitle: i.why,
-                  trailing: TextButton(onPressed: i.onTap, child: Text(i.action)),
-                ),
+              for (final i in ordered)
+                if (i.done)
+                  Semantics(
+                    label: '${i.title}: done',
+                    excludeSemantics: true,
+                    child: OrbitRow(dense: true, icon: Ic.check, iconColor: Orbit.mint, title: i.title, trailing: const SizedBox.shrink()),
+                  )
+                else
+                  OrbitRow(
+                    icon: i.icon,
+                    title: i.title,
+                    subtitle: i.why,
+                    trailing: TextButton(
+                      onPressed: i.onTap,
+                      style: TextButton.styleFrom(minimumSize: const Size(48, 44)),
+                      child: Text(i.action),
+                    ),
+                  ),
               Padding(
-                padding: const EdgeInsets.fromLTRB(4, 4, 4, 8),
-                child: Text('Switch greyed out? App info › ⋮ › Allow restricted settings.', style: Theme.of(context).textTheme.bodySmall),
+                padding: const EdgeInsets.fromLTRB(2, 6, 8, 10),
+                child: Text('Switch greyed out? App info › ⋮ › Allow restricted settings.', style: t.bodySmall),
               ),
             ],
           ),

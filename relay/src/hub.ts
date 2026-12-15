@@ -274,9 +274,21 @@ export class PhoneHub extends DurableObject<Env> {
   /** Counts one assistant request; false once today's limit is used up. */
   /** Assistant runs that were asked to stop (in memory: runs live seconds to minutes). */
   private stopped = new Set<string>();
+  /** Assistant runs in progress (in memory, like [stopped]). */
+  private running = new Set<string>();
 
-  stopRun(id: string): void {
-    this.stopped.add(id);
+  beginRun(id: string): void {
+    this.running.add(id);
+  }
+
+  /**
+   * Stop: one run, or (no id: Stop pressed before the app learned the id) every
+   * run in progress. The phone is told to halt at once too, so a batch it is in
+   * the middle of ends now rather than when the run next checks.
+   */
+  stopRun(id?: string): void {
+    for (const r of id ? [id] : this.running) this.stopped.add(r);
+    this.phone()?.send(JSON.stringify({ type: "halt" }));
   }
 
   isStopped(id: string): boolean {
@@ -285,6 +297,7 @@ export class PhoneHub extends DurableObject<Env> {
 
   endRun(id: string): void {
     this.stopped.delete(id);
+    this.running.delete(id);
   }
 
   // ── A run in progress, saved as it goes. If the Worker dies mid-run (the app

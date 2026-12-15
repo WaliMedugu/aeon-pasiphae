@@ -15,6 +15,10 @@ import com.blueparticlestudios.pasiphae.core.store.MemoryStore
 import com.blueparticlestudios.pasiphae.core.store.Trust
 import com.blueparticlestudios.pasiphae.core.str
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.isActive
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -24,7 +28,7 @@ import kotlinx.serialization.json.put
  * Transport-independent request handling: the USB dev link and the relay link
  * both call [handle], so every tool behaves identically however Claude connects.
  *
- * Request:  {"id": "7", "tool": "observe" | "act" | "status" | "notifications" | "apps" | "memory", "args": {...}}
+ * Request:  {"id": "7", "tool": "observe" | "act" | "status" | "notifications" | "apps" | "memory" | "voice_notes" | "listen", "args": {...}}
  * Response: {"id": "7", "ok": true, "result": {...}, "ms": 41}
  *           {"id": "7", "ok": false, "error": {"code": "NOT_FOUND", "message": "..."}}
  * Text-only tools put their answer in result.text.
@@ -41,7 +45,7 @@ class Dispatcher(private val svc: PasiphaeService) {
         val id = req["id"]
         val args = req["args"] as? JsonObject ?: JsonObject(emptyMap())
         return try {
-            val result = when (val tool = req.str("tool")) {
+            val result = haltable { when (val tool = req.str("tool")) {
                 "observe" -> svc.executor.observe(args, source)
                 "act" -> svc.executor.act(args, source)
                 "status" -> status()
@@ -53,8 +57,10 @@ class Dispatcher(private val svc: PasiphaeService) {
                 )
                 "apps" -> text(apps(args.str("query")))
                 "memory" -> text(memory(args))
+                "voice_notes" -> com.blueparticlestudios.pasiphae.core.act.VoiceNotes.handle(args)
+                "listen" -> com.blueparticlestudios.pasiphae.core.listen.ScreenAudio.handle(svc, args)
                 else -> throw StepError("UNKNOWN_TOOL", "Unknown tool \"$tool\"")
-            }
+            } }
             buildJsonObject {
                 id?.let { put("id", it) }
                 put("ok", true)
@@ -67,6 +73,25 @@ class Dispatcher(private val svc: PasiphaeService) {
             throw e
         } catch (e: Exception) {
             error(req, "INTERNAL", e.toString(), t0)
+        }
+    }
+
+    /**
+     * Runs one tool call where Stop can reach it, whichever link brought it (relay
+     * or USB). Stop cancels it where it stands and the caller hears STOPPED at
+     * once; if the caller itself went away, that cancellation passes on as usual.
+     */
+    private suspend fun <T> haltable(block: suspend () -> T): T = supervisorScope {
+        val job = async { block() }
+        running += job
+        try {
+            job.await()
+        } catch (e: CancellationException) {
+            if (job in halted && isActive) throw StepError("STOPPED", STOPPED_MESSAGE)
+            throw e
+        } finally {
+            running -= job
+            halted -= job
         }
     }
 
@@ -129,4 +154,22 @@ class Dispatcher(private val svc: PasiphaeService) {
         put("error", buildJsonObject { put("code", code); put("message", message) })
         put("ms", now() - t0)
     }.toString()
+
+    companion object {
+        /** Tool calls running now, from every link. */
+        private val running = java.util.concurrent.ConcurrentHashMap.newKeySet<Job>()
+
+        /** The ones Stop cut off (not those cancelled for any other reason). */
+        private val halted = java.util.concurrent.ConcurrentHashMap.newKeySet<Job>()
+
+        /** Stop: every call in flight is cancelled where it stands and answers STOPPED. */
+        fun cancelAll() {
+            for (j in running) {
+                halted += j
+                j.cancel()
+            }
+        }
+
+        const val STOPPED_MESSAGE = "Stopped by the user: they pressed Stop on the phone. End the task now; don't retry."
+    }
 }

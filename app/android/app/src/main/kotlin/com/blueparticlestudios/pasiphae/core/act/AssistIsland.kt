@@ -37,8 +37,8 @@ import kotlin.math.sin
  * opens, never takes focus, and lets every other touch through to your app.
  *
  * Tap it and it opens up: the steps so far, what it's thinking, what it's about
- * to do, a Chat button (the bar, to talk to it) and Continue after a stop.
- * Only ✕ stops a run; nothing else does.
+ * to do, Stop, a Chat button (the bar, to talk to it) and Continue after a stop.
+ * Only Stop, ✕ or a long press stop a run; nothing else does.
  */
 object AssistIsland {
     enum class State { WORKING, DONE, ERROR }
@@ -52,7 +52,110 @@ object AssistIsland {
         fun onOther()
     }
 
+    /** The power-button bar's handler. */
     var listener: Listener? = null
+
+    /** The Pasiphae app's handler, for a task started from inside the app. */
+    var appListener: Listener? = null
+
+    /** Who raised the island ("sheet" or "app"): its buttons answer to them. */
+    @Volatile var raisedBy = "sheet"
+
+    private fun owner() = when (raisedBy) {
+        "app" -> appListener ?: listener
+        // Raised because Pasiphae is touching the phone for someone else (Claude, Metis).
+        ControlIsland.OWNER -> ControlIsland.listener
+        else -> listener
+    }
+
+    private var shielded = false
+
+    /** Join the shields (once): Pasiphae's touches pass through the island. */
+    fun ensureShield() {
+        if (shielded) return
+        shielded = true
+        TouchShields.all += object : TouchShields.Shield {
+            override fun passThrough(points: List<Pair<Float, Float>>) = AssistIsland.passThrough(points)
+            override fun touchable() = AssistIsland.touchable()
+            override fun contains(x: Float, y: Float) = AssistIsland.contains(x, y)
+        }
+    }
+
+    // What it's doing right now, kept while the island is hidden (for a peek).
+    private var workingText: String? = null
+    private var workingLog: List<String> = emptyList()
+    private var workingPlan: List<String> = emptyList()
+    @Volatile private var peeking = false
+    private val endPeek = Runnable {
+        peeking = false
+        if (state == State.WORKING) hide()
+    }
+
+    /**
+     * You tapped Pasiphae's pointer: the island opens for [PEEK_MS] with what it's
+     * doing, so you can stop it or add a comment (tap it to talk). Untouched, it
+     * fades away again and the pointer carries on.
+     */
+    fun peek() {
+        val svc = PasiphaeService.instance ?: return
+        val text = workingText ?: "Working…"
+        ensureShield()
+        main.post {
+            if (root != null && !peeking) return@post // the island is already up
+            peeking = true
+            if (root == null) create(svc, 0)
+            state = State.WORKING
+            lastText = text
+            this.log = workingLog
+            this.plan = workingPlan
+            canContinue = false
+            choices = emptyList()
+            buildChoices()
+            label?.text = text
+            orb?.state = State.WORKING
+            refresh()
+            main.removeCallbacks(endPeek)
+            main.postDelayed(endPeek, PEEK_MS)
+        }
+    }
+
+    /** You're using the island: it stays until you're done with it. */
+    private fun keepPeek() = main.removeCallbacks(endPeek)
+
+    private const val PEEK_MS = 5_000L
+
+    /**
+     * Pasiphae's own touches go through the island: when a tap or swipe lands on
+     * it, the island stops taking touches for that moment, so the touch reaches
+     * the app underneath instead of opening the island. True if it had to.
+     */
+    fun passThrough(points: List<Pair<Float, Float>>): Boolean {
+        val r = root ?: return false
+        val p = lp ?: return false
+        val margin = 12 * r.resources.displayMetrics.density
+        val hit = points.any { (x, y) -> containsWithin(x, y, margin) }
+        if (!hit) return false
+        p.flags = p.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        try { r.context.getSystemService(WindowManager::class.java).updateViewLayout(r, p) } catch (_: Exception) { return false }
+        return true
+    }
+
+    /** The island takes touches again (after [passThrough]). */
+    fun touchable() {
+        val r = root ?: return
+        val p = lp ?: return
+        if (p.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE == 0) return
+        p.flags = p.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+        try { r.context.getSystemService(WindowManager::class.java).updateViewLayout(r, p) } catch (_: Exception) {}
+    }
+
+    private fun containsWithin(x: Float, y: Float, margin: Float): Boolean {
+        val c = card ?: return false
+        if (!c.isAttachedToWindow) return false
+        val at = IntArray(2)
+        c.getLocationOnScreen(at)
+        return x >= at[0] - margin && x <= at[0] + c.width + margin && y >= at[1] - margin && y <= at[1] + c.height + margin
+    }
 
     private val main = Handler(Looper.getMainLooper())
     private var root: LinearLayout? = null
@@ -62,8 +165,11 @@ object AssistIsland {
     private var story: TextView? = null
     private var storyScroll: ScrollView? = null
     private var cont: TextView? = null
+    private var stopBtn: TextView? = null
     private var orb: OrbView? = null
     private var lp: WindowManager.LayoutParams? = null
+    private var closeBtn: TextView? = null
+    private var pillRow: LinearLayout? = null
     private var state = State.WORKING
     private var expanded = false
 
@@ -83,17 +189,17 @@ object AssistIsland {
         if (choices.isEmpty()) return
         val ctx = row.context
         val d = ctx.resources.displayMetrics.density
-        val font = try { Typeface.createFromAsset(ctx.assets, "flutter_assets/assets/fonts/Geist-500.ttf") } catch (_: Exception) { Typeface.DEFAULT_BOLD }
+        val font = Vellum.sans(ctx)
         fun chip(text: String, quiet: Boolean, onTap: () -> Unit) = TextView(ctx).apply {
             this.text = text
             typeface = font
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-            setTextColor(if (quiet) 0xCCFFFFFF.toInt() else Color.WHITE)
+            setTextColor(if (quiet) Vellum.INK_SOFT else Vellum.INK)
             setPadding((14 * d).toInt(), (9 * d).toInt(), (14 * d).toInt(), (9 * d).toInt())
             background = GradientDrawable().apply {
-                cornerRadius = 18 * d
-                setColor(if (quiet) 0x14FFFFFF else 0x2EFFFFFF)
-                setStroke(1, 0x40FFFFFF)
+                cornerRadius = 10 * d
+                setColor(if (quiet) Vellum.SHEET else Vellum.LINEN)
+                setStroke(1, Vellum.HAIRLINE)
             }
             setOnClickListener { onTap() }
         }
@@ -103,8 +209,8 @@ object AssistIsland {
         row.addView(line)
         var used = 0f
         val max = ctx.resources.displayMetrics.widthPixels - 70 * d
-        val all = choices.map { c -> chip(c, false) { choices = emptyList(); buildChoices(); listener?.onChoice(c) } } +
-            chip("Other…", true) { listener?.onOther() }
+        val all = choices.map { c -> chip(c, false) { choices = emptyList(); buildChoices(); owner()?.onChoice(c) } } +
+            chip("Other…", true) { owner()?.onOther() }
         for (v in all) {
             v.measure(0, 0)
             val w = v.measuredWidth + 8 * d
@@ -119,6 +225,12 @@ object AssistIsland {
     }
 
     val showing get() = root != null
+
+    /** Up, and saying it's working (so its Stop is showing). Main thread. */
+    val working get() = root != null && state == State.WORKING
+
+    /** Up and opened (you're reading it). Main thread. */
+    val open get() = root != null && expanded
 
     /** Is this screen point on the island? (So touching it isn't "using the phone".) */
     fun contains(x: Float, y: Float): Boolean {
@@ -145,6 +257,23 @@ object AssistIsland {
         choices: List<String> = emptyList(),
     ): Boolean {
         val svc = PasiphaeService.instance ?: return false
+        // The island stays up the whole time it works (Stop is always one tap away),
+        // with the pointer and outline doing the touching underneath.
+        if (newState == State.WORKING && choices.isEmpty()) {
+            workingText = text
+            workingLog = log
+            workingPlan = plan
+            // Raised for control: it stays until control ends, whatever a peek planned.
+            if (raisedBy == ControlIsland.OWNER) {
+                peeking = false
+                main.removeCallbacks(endPeek)
+            }
+        } else {
+            peeking = false
+            main.removeCallbacks(endPeek)
+            workingText = null
+            driving()?.release()
+        }
         main.post {
             if (root == null) create(svc, fromBottomPx)
             state = newState
@@ -163,7 +292,19 @@ object AssistIsland {
         return true
     }
 
-    fun hide() = main.post {
+    /** The overlay Pasiphae acts under (null before the service is fully up). */
+    private fun driving(): DrivingOverlay? = try {
+        PasiphaeService.instance?.executor?.overlay
+    } catch (_: UninitializedPropertyAccessException) {
+        null
+    }
+
+    /** The task ended or was handed back to you: let the outline go. */
+    fun releaseDriving() { driving()?.release() }
+
+    fun hide(): Boolean = main.post {
+        main.removeCallbacks(endPeek)
+        peeking = false
         val v = root ?: return@post
         LiquidGlass.stop("island")
         root = null
@@ -173,6 +314,7 @@ object AssistIsland {
         story = null
         storyScroll = null
         cont = null
+        stopBtn = null
         choiceRow = null
         choices = emptyList()
         expanded = false
@@ -183,8 +325,23 @@ object AssistIsland {
         }.start()
     }
 
+    /**
+     * Stop, from any of the island's stop controls. The phone halts first, here
+     * in Kotlin (in-flight taps, typing, waits and approvals are cancelled at
+     * once), then the run's owner ends the run on the server and says "Stopped".
+     */
+    private fun stopNow() {
+        com.blueparticlestudios.pasiphae.core.Core.halt()
+        state = State.ERROR
+        lastText = "Stopped"
+        orb?.state = State.ERROR
+        refresh()
+        owner()?.onStop()
+    }
+
     /** Open or fold the island. */
     private fun toggle() {
+        keepPeek()
         expanded = !expanded
         refresh()
     }
@@ -197,6 +354,23 @@ object AssistIsland {
         val dm = c.resources.displayMetrics
         val r = root ?: return
         d.visibility = if (expanded) View.VISIBLE else View.GONE
+        // Folded, the island is only its circle (plus Stop while it works: stopping
+        // is always one tap). Opened, everything is back.
+        l.visibility = if (expanded) View.VISIBLE else View.GONE
+        closeBtn?.let { x ->
+            x.visibility = if (expanded || state == State.WORKING) View.VISIBLE else View.GONE
+            val working = state == State.WORKING
+            x.text = if (working) "■" else "✕"
+            x.setTextColor(if (working) Vellum.BRICK else Vellum.INK_SOFT)
+            x.contentDescription = if (working) "Stop Pasiphae now" else "Close"
+        }
+        pillRow?.let { p ->
+            val dp = c.resources.displayMetrics.density
+            if (expanded) p.setPadding((8 * dp).toInt(), (4 * dp).toInt(), (7 * dp).toInt(), (4 * dp).toInt())
+            else p.setPadding((8 * dp).toInt(), (8 * dp).toInt(), (8 * dp).toInt(), (8 * dp).toInt())
+            // Screen readers still hear what it's doing, even with nothing written.
+            p.contentDescription = "Pasiphae: $lastText. Tap to open, hold to ${if (state == State.WORKING) "stop" else "close"}."
+        }
         l.maxLines = if (expanded) 4 else 1
         l.maxWidth = if (expanded) Int.MAX_VALUE else (dm.widthPixels * 0.55f).toInt()
         // Open: the text takes the room between the orb and ✕. Folded: just its own width.
@@ -205,6 +379,7 @@ object AssistIsland {
         l.layoutParams = if (expanded) LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         else LinearLayout.LayoutParams(want.coerceAtMost((dm.widthPixels * 0.6f).toInt()), LinearLayout.LayoutParams.WRAP_CONTENT)
         cont?.visibility = if (canContinue && state != State.WORKING) View.VISIBLE else View.GONE
+        stopBtn?.visibility = if (state == State.WORKING) View.VISIBLE else View.GONE
         c.cornerRadius = if (expanded) 28 * dm.density else 25 * dm.density
         c.dense = expanded
         c.invalidateOutline()
@@ -238,13 +413,13 @@ object AssistIsland {
             sb.setSpan(ForegroundColorSpan(color), start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             if (italic) sb.setSpan(StyleSpan(Typeface.ITALIC), start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
-        plan.forEachIndexed { i, p -> line("${i + 1}   $p", 0xD9FFFFFF.toInt()) }
+        plan.forEachIndexed { i, p -> line("${i + 1}   $p", Vellum.INK_SOFT) }
         log.forEachIndexed { i, s ->
             val gap = i == 0 && plan.isNotEmpty()
-            if (s.startsWith("~")) line(s.drop(1).trim(), 0xB3C9C2FF.toInt(), italic = true, gapBefore = gap)
-            else line(s, Color.WHITE, gapBefore = gap)
+            if (s.startsWith("~")) line(s.drop(1).trim(), Vellum.INK_FAINT, italic = true, gapBefore = gap)
+            else line(s, Vellum.INK, gapBefore = gap)
         }
-        if (sb.isEmpty()) line(if (state == State.WORKING) "Working on it…" else "Done.", 0x99FFFFFF.toInt())
+        if (sb.isEmpty()) line(if (state == State.WORKING) "Working on it…" else "Done.", Vellum.INK_FAINT)
         return sb
     }
 
@@ -252,7 +427,8 @@ object AssistIsland {
         val dm = svc.resources.displayMetrics
         fun dp(v: Float) = (v * dm.density)
         val wm = svc.getSystemService(WindowManager::class.java)
-        val geist = try { Typeface.createFromAsset(svc.assets, "flutter_assets/assets/fonts/Geist-500.ttf") } catch (_: Exception) { Typeface.DEFAULT_BOLD }
+        Vellum.sync(svc)
+        val geist = Vellum.sans(svc)
 
         val h = dp(50f).toInt()
         // Liquid glass: the app behind, bent by a lens (see LiquidGlass).
@@ -275,10 +451,11 @@ object AssistIsland {
             minimumHeight = h
             setPadding(dp(8f).toInt(), dp(4f).toInt(), dp(7f).toInt(), dp(4f).toInt())
         }
+        pillRow = null
         val o = OrbView(svc)
         pill.addView(o, LinearLayout.LayoutParams(dp(34f).toInt(), dp(34f).toInt()))
         val t = TextView(svc).apply {
-            setTextColor(Color.WHITE)
+            setTextColor(Vellum.INK)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             typeface = geist
             maxLines = 1
@@ -289,15 +466,21 @@ object AssistIsland {
         pill.addView(t, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         val x = TextView(svc).apply {
             text = "✕"
-            setTextColor(0xCCFFFFFF.toInt())
+            setTextColor(Vellum.INK_SOFT)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             gravity = Gravity.CENTER
-            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0x1FFFFFFF) }
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Vellum.LINEN) }
             contentDescription = "Stop or close"
-            setOnClickListener { if (state == State.WORKING) listener?.onStop() else listener?.onClose() }
+            // While it works this is Stop: the phone halts on this tap, before anything else.
+            setOnClickListener { if (state == State.WORKING) stopNow() else owner()?.onClose() }
         }
-        pill.addView(x, LinearLayout.LayoutParams(dp(32f).toInt(), dp(32f).toInt()))
+        pill.addView(x, LinearLayout.LayoutParams(dp(32f).toInt(), dp(32f).toInt()).apply { marginStart = dp(6f).toInt() })
         pill.setOnClickListener { toggle() }
+        // Folded it's just the circle: a long press stops it (or closes it when done) at once.
+        pill.setOnLongClickListener {
+            if (state == State.WORKING) stopNow() else owner()?.onClose()
+            true
+        }
         c.addView(pill, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
         // Opened: the story so far and the buttons.
@@ -339,18 +522,25 @@ object AssistIsland {
             this.text = text
             typeface = geist
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
-            setTextColor(if (primary) 0xFF121217.toInt() else Color.WHITE)
+            setTextColor(if (primary) Vellum.PAGE else Vellum.INK)
             gravity = Gravity.CENTER
             setPadding(dp(16f).toInt(), dp(8f).toInt(), dp(16f).toInt(), dp(8f).toInt())
-            background = GradientDrawable().apply { cornerRadius = dp(18f); setColor(if (primary) 0xFFE9E4FF.toInt() else 0x26FFFFFF) }
+            background = GradientDrawable().apply { cornerRadius = dp(10f); setColor(if (primary) Vellum.INK else Vellum.LINEN) }
             setOnClickListener { onTap() }
         }
-        val co = button("Continue", primary = false) { listener?.onContinue() }.apply { visibility = View.GONE }
+        val co = button("Continue", primary = false) { owner()?.onContinue() }.apply { visibility = View.GONE }
+        // Stop: halts the phone right here (no round trip), then tells the run's owner.
+        val so = button("Stop", primary = false) { stopNow() }.apply {
+            setTextColor(Vellum.BRICK)
+            contentDescription = "Stop Pasiphae now"
+        }
         val chat = button("Chat", primary = true) {
             expanded = false
-            listener?.onOpen()
+            owner()?.onOpen()
         }
-        buttons.addView(co, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(8f).toInt() })
+        val gap = { LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(8f).toInt() } }
+        buttons.addView(co, gap())
+        buttons.addView(so, gap())
         buttons.addView(chat)
         det.addView(buttons)
         c.addView(det, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
@@ -380,10 +570,13 @@ object AssistIsland {
         root = holder
         card = c
         label = t
+        closeBtn = x
+        pillRow = pill
         details = det
         story = st
         storyScroll = sv
         cont = co
+        stopBtn = so
         orb = o
         lp = params
 
@@ -447,30 +640,25 @@ object AssistIsland {
             val cx = w / 2
             val cy = height / 2f
             val r = w * 0.22f
-            val accent = when (state) {
-                State.WORKING -> 0xFFAE9FFF.toInt()
-                State.DONE -> 0xFF7CF2C0.toInt()
-                State.ERROR -> 0xFFFF6A88.toInt()
+            // Vellum: the flat crescent mark, an ink orbit, and the satellite (your agent).
+            val moon = when (state) {
+                State.WORKING -> Vellum.WOAD
+                State.DONE -> Vellum.WOAD
+                State.ERROR -> Vellum.BRICK
             }
-            // Glow
-            p.style = Paint.Style.FILL
-            p.shader = RadialGradient(cx, cy, w * 0.5f, intArrayOf(accent and 0x66FFFFFF, 0x00000000), null, Shader.TileMode.CLAMP)
-            c.drawCircle(cx, cy, w * 0.5f, p)
-            // Moon: lit from the top-left
-            p.shader = RadialGradient(cx - r * 0.4f, cy - r * 0.4f, r * 1.6f, intArrayOf(0xFFFFFFFF.toInt(), accent), null, Shader.TileMode.CLAMP)
-            c.drawCircle(cx, cy, r, p)
             p.shader = null
-            // Orbit, tilted
+            p.style = Paint.Style.FILL
+            p.color = moon
+            c.drawPath(Vellum.crescent(RectF(cx - r * 2.1f, cy - r * 2.1f, cx + r * 2.1f, cy + r * 2.1f)), p)
             c.save()
             c.rotate(-22f, cx, cy)
             p.style = Paint.Style.STROKE
-            p.strokeWidth = w * 0.035f
-            p.color = (accent and 0x00FFFFFF) or 0x99000000.toInt()
+            p.strokeWidth = w * 0.03f
+            p.color = (Vellum.INK and 0x00FFFFFF) or 0x66000000
             val oval = RectF(cx - w * 0.44f, cy - w * 0.15f, cx + w * 0.44f, cy + w * 0.15f)
             c.drawOval(oval, p)
-            // The dot travelling the orbit (in front of the moon on the near half)
             p.style = Paint.Style.FILL
-            p.color = Color.WHITE
+            p.color = if (state == State.ERROR) Vellum.BRICK else Vellum.MOSS
             val dx = cos(angle.toDouble()).toFloat() * w * 0.44f
             val dy = sin(angle.toDouble()).toFloat() * w * 0.15f
             c.drawCircle(cx + dx, cy + dy, w * 0.06f, p)

@@ -465,7 +465,9 @@ class Account {
     }
   }
 
-  Future<void> stopRun(String id) async {
+  /// [id] null: stop whatever is running for this account (Stop pressed before
+  /// the server said which run it was).
+  Future<void> stopRun(String? id) async {
     final token = await _token();
     if (token == null) return;
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 6);
@@ -474,7 +476,7 @@ class Account {
       req.headers
         ..set(HttpHeaders.authorizationHeader, 'Bearer $token')
         ..contentType = ContentType.json;
-      req.add(utf8.encode(jsonEncode({'run': id})));
+      req.add(utf8.encode(jsonEncode({'run': ?id})));
       await (await req.close()).drain<void>();
     } catch (_) {
     } finally {
@@ -492,7 +494,7 @@ class Account {
   set maxSteps(int v) => _prefs?.setInt('max_steps', v);
 
   // New key: everyone starts at the new, slightly quicker default (1.1x).
-  double get speechRate => _prefs?.getDouble('speech_speed') ?? 1.1;
+  double get speechRate => _prefs?.getDouble('speech_speed') ?? 1.2;
   set speechRate(double v) => _prefs?.setDouble('speech_speed', v);
 
   /// Which Aura-2 voice Pasiphae speaks with.

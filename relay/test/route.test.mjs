@@ -42,3 +42,9 @@ test("routes: quick uses the small model without the advisor; big thinks more", 
   // An explicit model override is respected: quick requests stay on it.
   assert.equal(routeFor("quick", { ASSISTANT_MODEL: "claude-opus-5-5" }).model, "claude-opus-5-5");
 });
+
+test("drawing gets more thought", () => {
+  assert.equal(size("draw an artistic face in my notes"), "big");
+  assert.equal(size("sketch a cat"), "big");
+  assert.equal(size("open notes"), "quick");
+});

@@ -12,7 +12,7 @@ import 'ui/icons.dart';
 import 'ui/theme.dart';
 import 'ui/widgets.dart';
 
-/// The power-button sheet: one glass bar over whatever you're doing.
+/// The power-button sheet: one paper bar over whatever you're doing.
 ///  - bar:   just the input; the mic starts by itself (stops after 5 s of silence).
 ///  - morph: what you said folds into a little Pasiphae, which floats up into the
 ///           island at the top (native, above any app) while it works.
@@ -23,10 +23,12 @@ class AssistApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      debugShowCheckedModeBanner: false,
-      theme: Orbit.theme().copyWith(scaffoldBackgroundColor: Colors.transparent, canvasColor: Colors.transparent),
-      home: const QuickAssist(),
+    return LooksScope(
+      builder: (_) => MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: Orbit.theme().copyWith(scaffoldBackgroundColor: Colors.transparent, canvasColor: Colors.transparent),
+        home: const QuickAssist(),
+      ),
     );
   }
 }
@@ -73,10 +75,16 @@ class _QuickAssistState extends State<QuickAssist> with WidgetsBindingObserver {
     });
     _s.addListener(_changed);
     _input.addListener(_fitText);
+    // Started before its window existed (kept warm for a fast power button):
+    // the window appearing is the arrival.
+    _away = WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed;
     _sheet.setMethodCallHandler((call) async {
       switch (call.method) {
         case 'stop':
           _s.stop();
+        // Closed the island: stop talking.
+        case 'hush':
+          _s.hush();
         case 'open':
           // Chat from the island: the bar is in charge now, so progress shows
           // here instead of re-raising the island over it.
@@ -137,15 +145,20 @@ class _QuickAssistState extends State<QuickAssist> with WidgetsBindingObserver {
     final now = DateTime.now();
     if (now.difference(_arrivedAt) < const Duration(milliseconds: 1500)) return;
     _arrivedAt = now;
+    // No bar on screen (the engine is warming up in the background): never open the mic.
+    try {
+      if (await _sheet.invokeMethod<bool>('hasBar') != true) {
+        _arrivedAt = DateTime(0);
+        return;
+      }
+    } catch (_) {}
     String mode = 'voice';
     try {
       mode = await _sheet.invokeMethod<String>('openMode') ?? 'voice';
     } catch (_) {}
     if (!mounted) return;
-    // A task from before (the app restarted mid-task) is still running: show it
-    // on the island, stoppable, instead of opening a fresh bar over it.
-    if (await _s.adoptRemoteRun()) {
-      if (!mounted) return;
+    // A task already running here: show it on the island instead of a fresh bar.
+    if (_s.running) {
       _island = true;
       if (await _toIsland()) {
         await _sheet.invokeMethod('toBack');
@@ -155,6 +168,17 @@ class _QuickAssistState extends State<QuickAssist> with WidgetsBindingObserver {
     if (!mounted) return;
     final c = _composer.currentState;
     if (c == null) return;
+    // A task from before (the app restarted mid-task) may still be running on the
+    // server. Asking takes a network round trip, so it runs alongside listening
+    // instead of in front of it: the mic never waits for it.
+    _s.adoptRemoteRun().then((adopted) async {
+      if (!adopted || !mounted) return;
+      final cc = _composer.currentState;
+      if (cc != null && cc.listening) await cc.stopKeep();
+      _input.clear();
+      _island = true;
+      if (await _toIsland()) await _sheet.invokeMethod('toBack');
+    }).ignore();
     // Voice starts clean; typing picks up the draft you left (tapping away keeps it).
     if (mode != 'type') _input.clear();
     if (mode == 'type') {
@@ -411,7 +435,9 @@ class _QuickAssistState extends State<QuickAssist> with WidgetsBindingObserver {
                   child: SingleChildScrollView(
                     child: Text(
                       text.isEmpty ? 'Done.' : text,
-                      style: TextStyle(fontSize: 15.5, height: 1.4, color: _s.chat.isNotEmpty && _s.chat.last.role == 'error' ? Orbit.rose : Orbit.ink),
+                      style: _s.chat.isNotEmpty && _s.chat.last.role == 'error'
+                          ? TextStyle(fontSize: 15, height: 1.45, color: Orbit.rose)
+                          : Orbit.voice.copyWith(fontSize: 16.5),
                     ),
                   ),
                 ),
@@ -448,7 +474,7 @@ class _QuickAssistState extends State<QuickAssist> with WidgetsBindingObserver {
             Expanded(
               child: Text(
                 acct.signedIn ? 'The assistant isn’t switched on yet.' : 'Open Pasiphae and sign in to ask from anywhere.',
-                style: const TextStyle(color: Orbit.ink, fontSize: 14.5),
+                style: TextStyle(color: Orbit.ink, fontSize: 14.5),
               ),
             ),
             IconCircle(icon: Ic.close, size: 34, tooltip: 'Close', onTap: _close),
@@ -504,9 +530,9 @@ class _Choice extends StatelessWidget {
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
         decoration: BoxDecoration(
-          color: quiet ? const Color(0x14FFFFFF) : const Color(0x2EFFFFFF),
-          borderRadius: BorderRadius.circular(18),
-          border: Border.all(color: const Color(0x40FFFFFF)),
+          color: quiet ? Orbit.spaceHigh : Orbit.glass,
+          borderRadius: BorderRadius.circular(Orbit.radiusSmall),
+          border: Border.all(color: Orbit.hairline),
         ),
         child: Text(label, style: TextStyle(color: quiet ? Orbit.inkSoft : Orbit.ink, fontSize: 14, fontWeight: FontWeight.w500)),
       ),
@@ -536,15 +562,10 @@ class _Glass extends StatelessWidget {
         child: Stack(
           fit: StackFit.expand,
           children: [
+            // Vellum: the paper itself is drawn natively; while you talk it takes a woad wash.
             AnimatedContainer(
-              duration: const Duration(milliseconds: 300),
-              decoration: BoxDecoration(
-                gradient: RadialGradient(
-                  center: const Alignment(0.6, 1.6),
-                  radius: 1.1,
-                  colors: [Orbit.violet.withValues(alpha: listening ? 0.30 : 0.12), Colors.transparent],
-                ),
-              ),
+              duration: const Duration(milliseconds: 200),
+              color: listening ? Orbit.violet.withValues(alpha: 0.06) : Colors.transparent,
             ),
             child,
           ],

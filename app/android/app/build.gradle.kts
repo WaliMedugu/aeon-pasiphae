@@ -54,6 +54,12 @@ android {
             signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
+        // Debug builds use the release key too, so Google sign-in (whose Android
+        // client is tied to the release SHA-1) works under `flutter run`, and
+        // switching between debug and release doesn't force a reinstall.
+        debug {
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
+        }
     }
 }
 
