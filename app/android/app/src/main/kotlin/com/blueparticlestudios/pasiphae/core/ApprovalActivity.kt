@@ -63,22 +63,24 @@ class ApprovalActivity : Activity() {
             finish()
             return
         }
-        // Same "Orbit" language as the app: deep space, glass, one violet accent.
-        val ink = Color.parseColor("#F3F0FF")
-        val soft = Color.parseColor("#B4AED1")
-        val violet = Color.parseColor("#9B8CFF")
-        val amber = Color.parseColor("#FFB547")
-        val space = Color.parseColor("#06050C")
+        // Same "Vellum" language as the app: paper and ink, woad for Pasiphae, ochre for "needs you".
+        val V = com.blueparticlestudios.pasiphae.core.act.Vellum
+        V.sync(this)
+        val ink = V.INK
+        val soft = V.INK_SOFT
+        val violet = V.WOAD
+        val amber = V.OCHRE
+        val space = V.PAGE
         val signIn = p.kind == Approvals.Kind.SIGN_IN
         val accent = if (signIn) violet else amber
 
         window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
-        window.setDimAmount(0.45f)
+        window.setDimAmount(0.35f)
         // The same liquid glass as the island and the bar.
         val root = com.blueparticlestudios.pasiphae.core.act.GlassCard(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(24), dp(26), dp(24), dp(20))
-            cornerRadius = dp(28).toFloat()
+            cornerRadius = dp(20).toFloat()
             dense = true
         }
         glass = root
@@ -94,20 +96,19 @@ class ApprovalActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
         })
         header.addView(TextView(this).apply {
-            text = if (signIn) "NEW CONNECTION" else "NEEDS YOUR OK"
+            text = if (signIn) "New connection" else "Needs your OK"
             setTextColor(accent)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-            letterSpacing = 0.18f
-            typeface = Typeface.DEFAULT_BOLD
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            typeface = V.sans(this@ApprovalActivity)
             setPadding(dp(12), 0, 0, 0)
         })
         root.addView(header)
         root.addView(TextView(this).apply {
             text = p.title
             setTextColor(ink)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            letterSpacing = -0.01f
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 24f)
+            typeface = V.serif(this@ApprovalActivity)
+            letterSpacing = -0.015f
             setPadding(0, dp(18), 0, dp(10))
         })
         root.addView(TextView(this).apply {
@@ -121,17 +122,19 @@ class ApprovalActivity : Activity() {
             text = label
             isAllCaps = false
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setTextColor(if (filled) space else soft)
+            typeface = V.sans(this@ApprovalActivity)
+            setTextColor(if (filled) space else ink)
             stateListAnimator = null
             background = GradientDrawable().apply {
-                cornerRadius = dp(28).toFloat()
-                if (filled) setColor(accent) else { setColor(Color.TRANSPARENT); setStroke(dp(1), Color.argb(46, 255, 255, 255)) }
+                cornerRadius = dp(12).toFloat()
+                // Approve is the inverse fill (carbon on paper); colour stays in the header, for meaning.
+                if (filled) setColor(ink) else { setColor(V.SHEET); setStroke(dp(1), V.HAIRLINE) }
             }
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(54)).apply { topMargin = dp(10) }
             setOnClickListener { onClick() }
         }
-        root.addView(pill("Approve", filled = true) { confirmThenApprove() })
+        // Fingerprint only for the serious ones (sign-ins, money, bank apps); a message is one tap.
+        root.addView(pill("Approve", filled = true) { if (p.serious) confirmThenApprove() else decide(true) })
         root.addView(pill("Deny", filled = false) { decide(false) })
         setContentView(root)
         window.setLayout((resources.displayMetrics.widthPixels * 0.9).toInt(), WindowManager.LayoutParams.WRAP_CONTENT)

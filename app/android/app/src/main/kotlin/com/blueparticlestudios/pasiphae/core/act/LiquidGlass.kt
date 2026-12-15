@@ -43,7 +43,8 @@ import com.blueparticlestudios.pasiphae.core.PasiphaeService
  * (GPU shaders); otherwise the island keeps its plain dark glass.
  */
 object LiquidGlass {
-    val supported = Build.VERSION.SDK_INT >= 34
+    /** Off: Vellum draws these surfaces as paper (see GlassCard.onDraw). The lens is kept for reference. */
+    val supported = false
 
     private val main = Handler(Looper.getMainLooper())
     private var running = false
@@ -271,7 +272,7 @@ half4 main(float2 p) {
 }
 
 /**
- * The island's card, drawn as liquid glass. Children (the orb, text, buttons)
+ * The island's card (and the bar's, and the approval's), drawn as Vellum paper. Children (the orb, text, buttons)
  * draw on top as usual.
  */
 @SuppressLint("ViewConstructor")
@@ -303,63 +304,19 @@ class GlassCard(context: Context) : LinearLayout(context) {
         setWillNotDraw(false)
     }
 
+    private val edge = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+
+    /** Vellum: a sheet of paper with a hairline edge. Opaque, so text reads over any app. */
     override fun onDraw(canvas: Canvas) {
         val w = width.toFloat()
         val h = height.toFloat()
-        val s = shader
-        if (s == null || Build.VERSION.SDK_INT < 33) {
-            paint.color = 0xF2121217.toInt()
-            canvas.drawRoundRect(0f, 0f, w, h, cornerRadius, cornerRadius, paint)
-            return
-        }
-        val frame = LiquidGlass.frame()
-        if (frame != null) {
-            val (bmp, bounds) = frame
-            if (bmp !== lastBitmap || bitmapShader == null) {
-                bitmapShader = BitmapShader(bmp, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
-                lastBitmap = bmp
-            }
-            // Put the app's pixels exactly where they are on screen, under the card.
-            getLocationOnScreen(at)
-            m.setTranslate((bounds.left - at[0]).toFloat(), (bounds.top - at[1]).toFloat())
-            bitmapShader!!.setLocalMatrix(m)
-            s.setInputShader("backdrop", bitmapShader!!)
-            s.setFloatUniform("hasBackdrop", 1f)
-            val fb = LiquidGlass.frost()
-            if (fb != null) {
-                if (fb !== lastFrost || frostShader == null) {
-                    frostShader = BitmapShader(fb, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply {
-                        if (Build.VERSION.SDK_INT >= 33) filterMode = BitmapShader.FILTER_MODE_LINEAR
-                    }
-                    lastFrost = fb
-                }
-                fm.setScale(LiquidGlass.BLUR, LiquidGlass.BLUR)
-                fm.postTranslate((bounds.left - at[0]).toFloat(), (bounds.top - at[1]).toFloat())
-                frostShader!!.setLocalMatrix(fm)
-                s.setInputShader("blurred", frostShader!!)
-                s.setFloatUniform("hasFrost", 1f)
-            } else {
-                s.setInputShader("blurred", bitmapShader!!)
-                s.setFloatUniform("hasFrost", 0f)
-            }
-        } else {
-            // Nothing captured (yet, or a secure app): plain dark glass with the rim light.
-            val blank = BitmapShader(BLANK, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
-            s.setInputShader("backdrop", blank)
-            s.setInputShader("blurred", blank)
-            s.setFloatUniform("hasBackdrop", 0f)
-            s.setFloatUniform("hasFrost", 0f)
-        }
-        s.setFloatUniform("texelPx", LiquidGlass.BLUR * 1.5f)
-        s.setFloatUniform("size", w, h)
-        s.setFloatUniform("radius", cornerRadius.coerceAtMost(minOf(w, h) / 2f))
-        s.setFloatUniform("bevel", 16f * d)
-        s.setFloatUniform("refraction", 22f * d)
-        // Open (text over a big area): darker middle.
-        s.setFloatUniform("tint", if (dense) 0.72f else 0.5f)
-        paint.shader = s
-        canvas.drawRect(0f, 0f, w, h, paint)
+        val r = cornerRadius.coerceAtMost(minOf(w, h) / 2f)
         paint.shader = null
+        paint.color = Vellum.SHEET
+        canvas.drawRoundRect(0f, 0f, w, h, r, r, paint)
+        edge.strokeWidth = d
+        edge.color = Vellum.HAIRLINE
+        canvas.drawRoundRect(d / 2, d / 2, w - d / 2, h - d / 2, r, r, edge)
     }
 
     private companion object {

@@ -14,6 +14,7 @@ import { callTool, INSTRUCTIONS, PC_INSTRUCTIONS, PC_TOOLS, TOOLS, type ToolCont
 const DEFAULT_TURNS = 25;
 const MAX_TURNS_CEILING = 500;
 const MAX_HISTORY = 12; // a little memory of the conversation, cheaply
+const STOP_POLL_MS = 250; // how often a run checks whether Stop was pressed
 
 const SYSTEM = `You are Pasiphae, an assistant that uses the user's Android phone for them. You're talking to them inside the Pasiphae app, on that same phone.
 ${INSTRUCTIONS}
@@ -122,7 +123,7 @@ export async function handleActive(request: Request, env: Env): Promise<Response
   return json(run ? { id: run.id, asked: run.message, step: run.did[run.did.length - 1] ?? "Working…" } : {});
 }
 
-/** The Stop button: ends a run at its next step. */
+/** The Stop button: ends a run now (no run id: every run of theirs in progress). */
 export async function handleStop(request: Request, env: Env): Promise<Response> {
   const user = await userFromToken(env, bearer(request));
   if (!user) return json({ error: "Sign in again." }, 401);
@@ -130,8 +131,7 @@ export async function handleStop(request: Request, env: Env): Promise<Response> 
   try {
     id = String(((await request.json()) as { run?: unknown }).run ?? "");
   } catch {}
-  if (!id) return json({ error: "Which run?" }, 400);
-  await hub(env, user.id).stopRun(id);
+  await hub(env, user.id).stopRun(id || undefined);
   return json({ ok: true });
 }
 
@@ -213,8 +213,19 @@ export async function handleAssistant(request: Request, env: Env, ctx: Execution
 
   // The loop runs while the response streams; the Worker keeps it alive until the stream closes.
   // (Nothing may be written before the Response is returned: the stream would block.)
+  // Stop lands in the hub (another request); this run checks it a few times a
+  // second and aborts whatever it is waiting on: the model mid-answer, a tool call.
+  const halt = new AbortController();
+  const watch = setInterval(() => {
+    h.isStopped(runId)
+      .then((s) => {
+        if (s) halt.abort(new Stopped());
+      })
+      .catch(() => {});
+  }, STOP_POLL_MS);
   const job = (async () => {
     try {
+      await h.beginRun(runId);
       await send("run", { id: runId });
       let choicesSent = false;
       const reply = await runAgent(
@@ -242,7 +253,9 @@ export async function handleAssistant(request: Request, env: Env, ctx: Execution
           return send("choices", { options });
         },
         run,
+        halt.signal,
       );
+      if (halt.signal.aborted) throw new Stopped();
       // Asked a choice in plain text anyway: still give them buttons.
       if (!choicesSent) {
         const options = optionsFromQuestion(reply);
@@ -265,7 +278,9 @@ export async function handleAssistant(request: Request, env: Env, ctx: Execution
       }
       if (gone) await h.deliverReply(reply);
       remember("done", reply);
-    } catch (e) {
+    } catch (err) {
+      // Aborted by Stop: whatever threw (the SDK's abort error, a dropped call), it was a Stop.
+      const e = halt.signal.aborted ? new Stopped() : err;
       if (newMessage) {
         const what = e instanceof Stopped ? "Stopped by them" : "Failed";
         await h.chatAppend([{ role: "user", text: newMessage }, { role: "assistant", text: `(${what}${did.length ? ` after: ${did.join("; ")}` : ""})` }]).catch(() => {});
@@ -277,6 +292,7 @@ export async function handleAssistant(request: Request, env: Env, ctx: Execution
       }
     } finally {
       clearInterval(ping);
+      clearInterval(watch);
       await h.endRun(runId);
       await h.clearProgress(runId).catch(() => {});
       await send("done", { used: quota.used, limit: quota.limit });
@@ -301,19 +317,27 @@ async function runAgent(
   maxTurns: number,
   onChoices: (options: string[]) => Promise<void>,
   run: { trail: string[] },
+  signal: AbortSignal,
 ): Promise<string> {
+  // Anything awaited here gives up the moment Stop is pressed.
+  const stopped = new Promise<never>((_, reject) => {
+    if (signal.aborted) reject(new Stopped());
+    signal.addEventListener("abort", () => reject(new Stopped()), { once: true });
+  });
+  stopped.catch(() => {}); // only ever raced, never awaited alone
+  const orStop = <T>(p: Promise<T>): Promise<T> => Promise.race([p, stopped]);
   const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY });
   // Everything read before the first model call, at the same time: the user's own
   // notes (on their phone: a round trip) and what the server keeps (profile,
   // skills, the conversation summary, linked computers).
-  const [notes, brief] = await Promise.all([
+  const [notes, brief] = await orStop(Promise.all([
     callTool(env, userId, "phone_memory", { action: "get", app: "me" })
       .then((r) => r.content.filter((c) => c.type === "text").map((c) => (c as { text: string }).text).join("\n").slice(0, 4000))
       .catch(() => ""),
     hub(env, userId)
       .brief()
       .catch(() => ({ profile: [] as string[], skills: [], summary: "", hasPc: false })),
-  ]);
+  ]));
   const { profile, hasPc } = brief;
   const apiTools = hasPc ? API_TOOLS_WITH_PC : API_TOOLS;
   const system =
@@ -333,6 +357,11 @@ async function runAgent(
   const before = history[history.length - 2];
   const followUp = before?.role === "assistant" && /\?\s*(\n\(Did:[^]*)?$/.test(before.text);
   const route = routeFor(classify(said, followUp), env);
+  // The user's own words, for the phone to judge whether a send was asked for.
+  // A short "yes, send it" leans on what they asked just before, so that comes too.
+  // Only their turns: never the assistant's (it repeats what was on screen).
+  const userTurns = history.filter((m) => m.role === "user").map((m) => m.text);
+  const ownWords = said.trim().split(/\s+/).length <= 6 && userTurns.length >= 2 ? `${userTurns[userTurns.length - 2]}\n${said}` : said;
   const main = routeFor("normal", env).model;
   let model = route.model;
   // Speed and cost first: driving a phone is many short, tool-heavy turns.
@@ -391,7 +420,8 @@ async function runAgent(
     const tm = Date.now();
     let message: Anthropic.Beta.BetaMessage;
     try {
-      message = await client.beta.messages.stream(params).finalMessage();
+      // The signal ends the request itself (no more tokens billed), not just our wait.
+      message = await client.beta.messages.stream(params, { signal }).finalMessage();
     } catch (e) {
       // If the advisor is ever refused, carry on without it rather than fail.
       if (advise && e instanceof Anthropic.APIError && e.status === 400 && /advisor/i.test(e.message)) {
@@ -458,7 +488,7 @@ async function runAgent(
       await onStep(describeStep(use.name, input));
       const t1 = Date.now();
       // Your latest words ride along: a message you dictated needs no second OK.
-      const result = await callTool(env, userId, use.name, use.name === "phone_act" || use.name === "pc_act" ? { ...input, _said: said } : input);
+      const result = await orStop(callTool(env, userId, use.name, use.name === "phone_act" || use.name === "pc_act" ? { ...input, _said: ownWords } : input));
       timing.tools.push(`${use.name}:${Date.now() - t1}${result.isError ? "!" : ""}`);
       // The API only allows text in a failed tool result: drop any screenshot from errors.
       const failed = result.isError ?? false;
@@ -590,6 +620,10 @@ function describeStep(name: string, input: Record<string, any>): string {
       return "Finding the app…";
     case "phone_memory":
       return "Checking my notes…";
+    case "phone_listen":
+      return "Listening…";
+    case "phone_voice_notes":
+      return input.list ? "Finding voice notes…" : "Listening to the voice note…";
     default:
       return "Working…";
   }

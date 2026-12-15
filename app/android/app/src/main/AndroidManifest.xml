@@ -13,8 +13,14 @@
     <!-- "Hey Pasiphae": an opt-in listening service. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <!-- "What is this video saying?": hear the phone's own audio for a few seconds, with your OK. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <!-- Stay reachable while the screen is off (you approve this in Setup). -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- Voice notes (opt-in): read the audio WhatsApp saves under Android/media so the relay can transcribe it. -->
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
+        xmlns:tools="http://schemas.android.com/tools"
+        tools:ignore="ScopedStorage" />
 
     <application
         android:label="Pasiphae"
@@ -83,6 +89,18 @@
             android:exported="false"
             android:process=":wake"
             android:foregroundServiceType="microphone" />
+
+        <!-- Hearing what's playing: Android's consent sheet, and the service that holds the OK. -->
+        <activity
+            android:name=".core.listen.ScreenAudio$ConsentActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:taskAffinity="com.blueparticlestudios.pasiphae.listen"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <service
+            android:name=".core.listen.ScreenAudio$HoldService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
 
         <!-- On-phone yes/no for sign-ins and sends. Native, works without the Flutter UI. -->
         <activity

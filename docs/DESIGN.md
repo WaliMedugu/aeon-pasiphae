@@ -21,8 +21,9 @@
   even `uiautomator`). Approval answers go through a process-wide outbox and the *current* link, never the link that
   delivered the request. The prompt always shows the newest request; stale sign-ins expire after 5 minutes on both sides.
 - **A reused OAuth code revokes its tokens** (verified end to end), as OAuth 2.1 requires.
-- **UI "Orbit":** dark-only by design; the moon (CustomPainter, its own ticker) is the only thing that moves, and it
-  stops when Android's "remove animations" is on. The approval prompt is native (works with the Flutter engine dead).
+- **UI "Vellum"** (see [BRAND.md](BRAND.md)): paper and ink with one pigment, woad. The brushed crescent
+  (CustomPainter, its own ticker) is the only thing that moves, and it stops when Android's "remove animations" is
+  on. The approval prompt is native (works with the Flutter engine dead) and uses the same tokens (`Vellum.kt`).
 - Verified on an Android 12 emulator, end to end with a local relay (`npm run e2e`: 17/17), plus Phase 0 on a
   Galaxy S24 Ultra (Android 17). Not yet verified on real hardware: relay mode, volume-down kill switch.
 - Not built (deliberately): phone-side lease between two Claude chats (the executor already serializes everything),

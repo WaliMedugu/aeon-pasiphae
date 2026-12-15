@@ -32,6 +32,8 @@ class Approvals(private val context: Context) {
         val detail: String,
         val createdAt: Long,
         internal val onResult: (Boolean) -> Unit,
+        /** Needs fingerprint/PIN to approve: sign-ins, money, bank apps. Everything else is one tap. */
+        val serious: Boolean = kind == Kind.SIGN_IN,
     )
 
     private val pending = ConcurrentHashMap<String, Pending>()
@@ -68,9 +70,10 @@ class Approvals(private val context: Context) {
         detail: String,
         id: String = UUID.randomUUID().toString(),
         createdAt: Long = System.currentTimeMillis(),
+        serious: Boolean = kind == Kind.SIGN_IN,
         onResult: (Boolean) -> Unit,
     ): String {
-        pending[id] = Pending(id, kind, title, detail, createdAt, onResult)
+        pending[id] = Pending(id, kind, title, detail, createdAt, onResult, serious)
         // Show the newest request: an older one re-sent after a reconnect must not
         // take the screen from the one the user just started.
         if (list().firstOrNull()?.id == id) show(pending.getValue(id))
@@ -78,10 +81,10 @@ class Approvals(private val context: Context) {
     }
 
     /** Suspends until you decide on the phone; a timeout counts as "no". */
-    suspend fun awaitAction(title: String, detail: String, timeoutMs: Long): Boolean =
+    suspend fun awaitAction(title: String, detail: String, timeoutMs: Long, serious: Boolean = false): Boolean =
         withTimeoutOrNull(timeoutMs) {
             suspendCancellableCoroutine { cont ->
-                val id = request(Kind.ACTION, title, detail) { ok -> if (cont.isActive) cont.resume(ok) }
+                val id = request(Kind.ACTION, title, detail, serious = serious) { ok -> if (cont.isActive) cont.resume(ok) }
                 cont.invokeOnCancellation { cancel(id) }
             }
         } ?: false

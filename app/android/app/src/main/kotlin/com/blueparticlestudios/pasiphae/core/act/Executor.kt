@@ -20,8 +20,10 @@ import com.blueparticlestudios.pasiphae.core.num
 import com.blueparticlestudios.pasiphae.core.obj
 import com.blueparticlestudios.pasiphae.core.screen.Scrolling
 import com.blueparticlestudios.pasiphae.core.str
+import android.graphics.Rect
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonArray
@@ -42,7 +44,16 @@ import kotlinx.serialization.json.put
 class Executor(private val svc: PasiphaeService) {
     private val mutex = Mutex()
     private val targets = Targets(svc)
-    private val gestures = Gestures(svc)
+    private val gestures = Gestures(svc).also { g ->
+        // The pointer is the finger: it travels to where every touch starts and
+        // traces it as it happens (taps, swipes, drawing, handwriting).
+        g.onStroke = { path, ms -> follow(path, ms) }
+        g.onFingers = { fingers ->
+            // The pointer is the first finger; each other finger shows as a ghost.
+            follow(fingers.first().path, 0)
+            overlay.fingers(fingers)
+        }
+    }
     private val input = TextInput(svc)
     private val gate get() = Core.gate
     val overlay = DrivingOverlay(svc)
@@ -115,6 +126,8 @@ class Executor(private val svc: PasiphaeService) {
     }
 
     suspend fun act(args: JsonObject, source: String = "?"): JsonObject = mutex.withLock {
+        penJob?.join() // the pen from the last batch finishes first
+        val penNote = penReport.also { penReport = null }
         gate.requireActive()
         val steps = (args["steps"] as? JsonArray)
             ?: throw StepError("BAD_ARGS", "act needs \"steps\": [ {...}, ... ]")
@@ -130,7 +143,7 @@ class Executor(private val svc: PasiphaeService) {
             throw StepError("PHONE_LOCKED", "The phone is locked. Ask them to unlock it, then try again.")
         }
         overlay.show()
-        TouchWatcher.start(svc)
+        TouchWatcher.start(svc, "act")
         // Pasiphae types without the keyboard: keep it out of the way (more screen to see).
         keyboard(hidden = true)
         busy = true
@@ -139,6 +152,9 @@ class Executor(private val svc: PasiphaeService) {
         val results = ArrayList<JsonObject>(steps.size)
         var completed = 0
         var stoppedAt: Int? = null
+        // Whoever asked (Claude, Metis, the bar, USB): while Pasiphae touches the
+        // phone, the island is up with Stop on it.
+        ControlIsland.begin()
         try {
             for ((i, raw) in steps.withIndex()) {
                 val step = raw as? JsonObject
@@ -146,22 +162,30 @@ class Executor(private val svc: PasiphaeService) {
                 // You touched the screen: ask you to hold on, wait for your hands to
                 // leave it, then carry on (each step re-checks the screen anyway).
                 if (TouchWatcher.touched) TouchWatcher.holdOn(svc)
+                // The pen as the very last step writes in the background (unless "wait": true).
+                penInBackground = i == steps.size - 1 && step.keys.any { it == "write" || it == "draw" } && step.bool("wait") != true
                 val r = runStep(i + 1, step)
                 results += r
                 if (r["ok"] == JsonPrimitive(true)) completed++
                 else if (step.str("on_fail") != "continue" || r["error"] == JsonPrimitive("PAUSED")) { stoppedAt = i + 1; break }
             }
         } finally {
+            ControlIsland.end()
             busy = false
             keyboard(hidden = false)
-            TouchWatcher.stop()
-            overlay.hideSoon()
+            TouchWatcher.stop("act")
+            penInBackground = false
+            if (penJob == null) { // still writing: the pen keeps the pointer and outline
+                overlay.kind(PointerKind.POINTER)
+                overlay.hideSoon()
+            }
         }
         val snap = if (observe == "none") null else svc.reader.snapshot()
         val shot = snap?.takeIf { gate.level(it.pkg) != Trust.BLOCKED }?.let { maybeScreenshot(args, it) }
         buildJsonObject {
             if (shot != null) put("screenshot_jpeg_base64", Base64.encodeToString(shot, Base64.NO_WRAP))
             put("ok", stoppedAt == null)
+            penNote?.let { put("background", "Before this batch, $it.") }
             put("completed", completed)
             put("total", steps.size)
             put("ms", now() - t0)
@@ -210,7 +234,10 @@ class Executor(private val svc: PasiphaeService) {
 
         return try {
             gate.requireActive() // the user can pause mid-batch
+            ControlIsland.ensure() // hidden mid-batch (the bar closed, say)? back it comes
             val mark = svc.settle.mark()
+            overlay.kind(if (op == "write" || op == "draw") PointerKind.PEN else PointerKind.POINTER)
+            if (op != "tap" && op != "long_press") narrate(op, step.getValue(op))?.let(overlay::say)
             val effect = perform(op, step.getValue(op), step)
             val settled = if (effect.settle) {
                 val s = step.obj("settle")
@@ -228,6 +255,90 @@ class Executor(private val svc: PasiphaeService) {
             throw e
         } catch (e: Exception) {
             result(false, "INTERNAL", e.toString())
+        }
+    }
+
+    private suspend fun follow(path: android.graphics.Path, ms: Long) {
+        val start = FloatArray(2).also { android.graphics.PathMeasure(path, false).getPosTan(0f, it, null) }
+        val aim = overlay.aim
+        val far = aim == null || kotlin.math.hypot(aim.first - start[0], aim.second - start[1]) > 6 * svc.resources.displayMetrics.density
+        if (far) {
+            // Pen up: move over to where the next touch begins (shorter hops are quicker).
+            val dist = if (aim == null) 0f else kotlin.math.hypot(aim.first - start[0], aim.second - start[1])
+            overlay.point(start[0], start[1], null)
+            delay((90 + dist / svc.resources.displayMetrics.density * 0.6f).toLong().coerceAtMost(DrivingOverlay.GLIDE_MS - 40))
+        }
+        overlay.trace(path, ms)
+    }
+
+    /**
+     * A scroll done through the app itself (no touch needed) still gets the
+     * finger: the pointer swipes across the list first, the way a person would.
+     */
+    private suspend fun fingerScroll(node: AccessibilityNodeInfo, want: Scrolling.Dir) {
+        val b = Rect().also { node.getBoundsInScreen(it) }
+        if (b.isEmpty) return
+        val cx = b.exactCenterX()
+        val cy = b.exactCenterY()
+        val dy = b.height() * 0.22f
+        val dx = b.width() * 0.25f
+        val (from, to) = when (want) {
+            Scrolling.Dir.DOWN -> (cx to cy + dy) to (cx to cy - dy)
+            Scrolling.Dir.UP -> (cx to cy - dy) to (cx to cy + dy)
+            Scrolling.Dir.RIGHT -> (cx + dx to cy) to (cx - dx to cy)
+            Scrolling.Dir.LEFT -> (cx - dx to cy) to (cx + dx to cy)
+        }
+        val path = android.graphics.Path().apply { moveTo(from.first, from.second); lineTo(to.first, to.second) }
+        follow(path, FINGER_SCROLL_MS)
+        delay(FINGER_SCROLL_MS)
+    }
+
+    /** Glide Pasiphae's pointer onto the target, saying what it's doing, then touch. */
+    private suspend fun pointAt(x: Float, y: Float, say: String) {
+        overlay.point(x, y, say)
+        delay(DrivingOverlay.GLIDE_MS - 60) // touch as it lands, not after
+    }
+
+    private fun tapping(label: String, long: Boolean): String {
+        val l = label.trim().replace(Regex("\\s+"), " ")
+        val short = if (l.length > 28) l.take(27).trimEnd() + "…" else l
+        return if (short.isEmpty()) (if (long) "Holding" else "Tapping") else "${if (long) "Holding" else "Tapping"} “$short”"
+    }
+
+    /** What the pointer says for a step that isn't a tap. */
+    private fun narrate(op: String, arg: JsonElement): String? {
+        val o = arg as? JsonObject
+        fun cut(s: String?, n: Int = 24) = s?.trim()?.let { if (it.length > n) it.take(n - 1).trimEnd() + "…" else it }
+        return when (op) {
+            "open_app" -> "Opening ${cut(o?.str("app") ?: arg.asText())}"
+            "open_url" -> "Opening the link"
+            "type" -> {
+                val text = o?.str("text") ?: arg.asText()
+                if (text.isNullOrBlank()) "Typing" else "Typing “${cut(text)}”"
+            }
+            "key" -> when (arg.asText()) {
+                "back" -> "Going back"
+                "home" -> "Going home"
+                "enter" -> "Pressing enter"
+                "recents" -> "Opening recent apps"
+                "notifications" -> "Opening notifications"
+                else -> null
+            }
+            "scroll" -> "Scrolling ${o?.str("dir") ?: arg.asText() ?: "down"}"
+            "read" -> "Reading the list"
+            "swipe" -> "Swiping"
+            "draw" -> "Drawing"
+            "double_tap" -> "Double-tapping"
+            "pinch" -> if ((o?.num("scale") ?: 2.0) >= 1.0) "Zooming in" else "Zooming out"
+            "rotate" -> "Rotating"
+            "drag" -> "Dragging"
+            "fling" -> "Flinging ${o?.str("dir") ?: arg.asText() ?: "up"}"
+            "two_finger_swipe" -> "Two-finger swipe"
+            "gesture" -> "Gesturing"
+            "write" -> cut(o?.str("text") ?: arg.asText(), 18)?.let { "Writing “$it”" } ?: "Writing"
+            "wait_for" -> cut(o?.str("text") ?: arg.asText())?.let { "Waiting for “$it”" } ?: "Waiting"
+            "sleep" -> "One moment"
+            else -> null
         }
     }
 
@@ -285,6 +396,12 @@ class Executor(private val svc: PasiphaeService) {
         "scroll" -> { gate.requireVisible(foregroundPkg()); scroll(arg) }
         "read" -> { gate.requireVisible(foregroundPkg()); read(arg) }
         "swipe" -> { gate.requireCanAct(foregroundPkg()); swipe(arg) }
+        "draw" -> { gate.requireCanAct(foregroundPkg()); draw(arg) }
+        "double_tap", "fling", "two_finger_swipe", "pinch", "rotate", "drag", "gesture" -> {
+            gate.requireCanAct(foregroundPkg())
+            Effect(Moves(op, arg).run())
+        }
+        "write" -> { gate.requireCanAct(foregroundPkg()); write(arg) }
         "wait_for" -> waitFor(arg)
         "sleep" -> {
             val ms = (arg as? JsonPrimitive)?.content?.toLongOrNull()?.coerceIn(0, 10_000)
@@ -317,7 +434,24 @@ class Executor(private val svc: PasiphaeService) {
             typed != null -> "send “${typed.take(60)}”"
             else -> "tap a send button"
         }
-        return gate.allowSend(pkg, appLabel(pkg), what, typed, step.bool("allow_duplicate") == true, said)
+        return gate.allowSend(pkg, appLabel(pkg), what, typed, step.bool("allow_duplicate") == true, said, screenHeader())
+    }
+
+    /** Text in the top fifth of the screen: the open chat's name, the page title. */
+    private fun screenHeader(): List<String> {
+        val root = svc.rootInActiveWindow ?: return emptyList()
+        val limit = svc.reader.screenSize().second * 0.2f
+        val out = ArrayList<String>()
+        val r = android.graphics.Rect()
+        fun walk(n: AccessibilityNodeInfo?, depth: Int) {
+            if (n == null || depth > 25 || out.size >= 30) return
+            n.getBoundsInScreen(r)
+            if (r.top > limit) return
+            listOfNotNull(n.text?.toString(), n.contentDescription?.toString()).firstOrNull { it.isNotBlank() }?.let { out += it.take(80) }
+            for (i in 0 until n.childCount) walk(n.getChild(i), depth + 1)
+        }
+        walk(root, 0)
+        return out
     }
 
     /** Hide the soft keyboard while acting; give it back after. */
@@ -387,6 +521,7 @@ class Executor(private val svc: PasiphaeService) {
      */
     private suspend fun click(t: Target, long: Boolean, forceTouch: Boolean = false): String {
         if (t is Target.Point) {
+            pointAt(t.x, t.y, if (long) "Holding here" else "Tapping here")
             overlay.ripple(t.x, t.y)
             val ok = gestures.tap(t.x, t.y, if (long) LONG_PRESS_MS else TAP_MS)
             if (!ok) throw StepError("GESTURE_FAILED", "The touch was cancelled")
@@ -402,7 +537,10 @@ class Executor(private val svc: PasiphaeService) {
         if (can && !forceTouch) {
             if (!node.isEnabled) throw StepError("DISABLED", "\"${t.label}\" is disabled")
             val action = if (long) AccessibilityNodeInfo.ACTION_LONG_CLICK else AccessibilityNodeInfo.ACTION_CLICK
-            if (!b.isEmpty) overlay.ripple(b.exactCenterX(), b.exactCenterY())
+            if (!b.isEmpty) {
+                pointAt(b.exactCenterX(), b.exactCenterY(), tapping(t.label, long))
+                overlay.ripple(b.exactCenterX(), b.exactCenterY())
+            }
             if (node.performAction(action)) return "click"
         } else if (!can && !node.isEditable && !node.isCheckable && !forceTouch && !t.inList) {
             // Plain text outside any list (a page title, a label): tapping it would
@@ -415,6 +553,7 @@ class Executor(private val svc: PasiphaeService) {
         // A real finger tap on the element's own spot. Used for apps that draw list
         // rows as plain text (Snapchat), exactly what a person would tap.
         if (b.isEmpty) throw StepError("NOT_VISIBLE", "\"${t.label}\" is not on screen")
+        pointAt(b.exactCenterX(), b.exactCenterY(), tapping(t.label, long))
         overlay.ripple(b.exactCenterX(), b.exactCenterY())
         val ok = gestures.tap(b.exactCenterX(), b.exactCenterY(), if (long) LONG_PRESS_MS else TAP_MS)
         if (!ok) throw StepError("GESTURE_FAILED", "The touch on \"${t.label}\" was cancelled")
@@ -441,6 +580,9 @@ class Executor(private val svc: PasiphaeService) {
                 delay(FOCUS_MS)
                 n.refresh()
             }
+        }
+        Rect().also { node.getBoundsInScreen(it) }.takeIf { !it.isEmpty }?.let { b ->
+            pointAt(b.exactCenterX(), b.exactCenterY(), narrate("type", JsonPrimitive(text)) ?: "Typing")
         }
         focus(node)
         val how = if (text.isEmpty() && !replace) "nothing" else try {
@@ -552,6 +694,7 @@ class Executor(private val svc: PasiphaeService) {
         while (moves < max && idx < candidates.size) {
             val container = candidates[idx]
             val mark = svc.settle.mark()
+            if (container != null) fingerScroll(container, want)
             val acted = container?.performAction(actionFor(container)) ?: swipeScreen(forward, dir)
             svc.settle.await(mark, expectWindow = false, quietMs = 90)
             val now = svc.reader.snapshot(remember = false)
@@ -608,6 +751,7 @@ class Executor(private val svc: PasiphaeService) {
             if (items.size >= max) break
             val mark = svc.settle.mark()
             val action = Scrolling.moves(list.node)[want]
+            if (action != null) fingerScroll(list.node, want)
             val acted = if (action != null) list.node.performAction(action) else swipeScreen(want == Scrolling.Dir.DOWN || want == Scrolling.Dir.RIGHT, want.name.lowercase())
             svc.settle.await(mark, expectWindow = false, quietMs = 90)
             val next = svc.reader.snapshot(remember = false)
@@ -645,6 +789,313 @@ class Executor(private val svc: PasiphaeService) {
         } else {
             val (a, b) = if (forward) 0.75f to 0.3f else 0.3f to 0.75f
             gestures.swipe(w * 0.5f, h * a, w * 0.5f, h * b)
+        }
+    }
+
+    /**
+     * "draw": {"strokes": [[[x,y],[x,y],…], …]}  (normalized 0–1)
+     * Each stroke is one pen-down line through its points, drawn as a smooth curve
+     * at a steady hand's speed. "smooth": false keeps sharp corners (straight lines).
+     */
+    private suspend fun draw(arg: JsonElement): Effect {
+        val o = arg as? JsonObject ?: throw StepError("BAD_ARGS", "draw needs {svg: \"M…\", in: [x,y,w,h]} or {strokes: [[[x,y],…],…]}")
+        if (o["svg"] != null) return drawSvg(o)
+        val list = o["strokes"]?.jsonArray ?: throw StepError("BAD_ARGS", "draw needs \"svg\" path data or \"strokes\": [[[x,y],…],…]")
+        if (list.size > MAX_STROKES) throw StepError("BAD_ARGS", "At most $MAX_STROKES strokes per draw step")
+        val (w, h) = svc.reader.screenSize()
+        val smooth = o.bool("smooth") != false
+        val paths = list.mapIndexed { i, s ->
+            val pts = (s as? JsonArray ?: throw StepError("BAD_ARGS", "Stroke ${i + 1} must be a list of [x, y]")).map { p ->
+                val a = p as? JsonArray
+                val x = a?.getOrNull(0)?.asText()?.toFloatOrNull()
+                val y = a?.getOrNull(1)?.asText()?.toFloatOrNull()
+                if (x == null || y == null || x !in 0f..1f || y !in 0f..1f) throw StepError("BAD_ARGS", "Stroke ${i + 1}: points are [x, y] in 0–1")
+                x * w to y * h
+            }
+            if (pts.isEmpty()) throw StepError("BAD_ARGS", "Stroke ${i + 1} is empty")
+            if (smooth) Handwriting.smooth(pts) else android.graphics.Path().apply {
+                moveTo(pts[0].first, pts[0].second); pts.drop(1).forEach { lineTo(it.first, it.second) }
+                if (pts.size == 1) lineTo(pts[0].first + 1, pts[0].second + 1)
+            }
+        }
+        val bg = pen(paths, DRAW_DP_S)
+        return Effect("${paths.size} strokes$bg", settle = bg.isEmpty())
+    }
+
+    /**
+     * "draw": {"svg": "M20 30 C…", "in": [0.1, 0.25, 0.8, 0.5], "view": [100, 100]}
+     * A picture as SVG path data (one string, or a list of them), designed in a
+     * view box (default 100×100) and fitted, centred, into the "in" box (0–1).
+     * Every "M" starts a new pen stroke. Curves, arcs and lines all work.
+     */
+    private suspend fun drawSvg(o: JsonObject): Effect {
+        val (w, h) = svc.reader.screenSize()
+        val sources = when (val s = o["svg"]) {
+            is JsonArray -> s.mapNotNull { it.asText() }
+            else -> listOfNotNull(s?.asText())
+        }.filter { it.isNotBlank() }
+        if (sources.isEmpty()) throw StepError("BAD_ARGS", "svg is empty")
+        val view = o["view"]?.jsonArray?.mapNotNull { it.asText()?.toFloatOrNull() }?.takeIf { it.size == 2 && it[0] > 0 && it[1] > 0 } ?: listOf(100f, 100f)
+        val box = o["in"]?.jsonArray?.mapNotNull { it.asText()?.toFloatOrNull() }?.takeIf { it.size == 4 } ?: listOf(0.1f, 0.25f, 0.8f, 0.5f)
+        val bx = box[0] * w; val by = box[1] * h; val bw = box[2] * w; val bh = box[3] * h
+        val scale = minOf(bw / view[0], bh / view[1])
+        val m = android.graphics.Matrix().apply {
+            postScale(scale, scale)
+            postTranslate(bx + (bw - view[0] * scale) / 2f, by + (bh - view[1] * scale) / 2f)
+        }
+        val strokes = ArrayList<android.graphics.Path>()
+        for (d in sources) {
+            val whole = try {
+                androidx.core.graphics.PathParser.createPathFromPathData(d)
+            } catch (e: Exception) {
+                throw StepError("BAD_ARGS", "Couldn't read the SVG path data: ${e.message ?: "invalid"}")
+            } ?: throw StepError("BAD_ARGS", "Couldn't read the SVG path data")
+            whole.transform(m)
+            // One pen stroke per subpath (each M…), in the order they were written.
+            val measure = android.graphics.PathMeasure(whole, false)
+            do {
+                if (measure.length > 0.5f) {
+                    val part = android.graphics.Path()
+                    measure.getSegment(0f, measure.length, part, true)
+                    strokes += part
+                }
+            } while (measure.nextContour())
+        }
+        if (strokes.size > MAX_STROKES) throw StepError("BAD_ARGS", "At most $MAX_STROKES strokes per draw step")
+        val bg = pen(strokes, DRAW_DP_S)
+        return Effect("${strokes.size} strokes$bg", settle = bg.isEmpty())
+    }
+
+    /**
+     * "write": {"text": "Happy birthday", "at": [0.1, 0.3], "size": 0.05, "width": 0.85}
+     * Writes by hand, in Pasiphae's joined cursive. at = top-left of the writing;
+     * size = letter height (x-height) as a share of the screen width; it wraps
+     * before x = width.
+     */
+    private suspend fun write(arg: JsonElement): Effect {
+        val o = arg as? JsonObject
+        val text = o?.str("text") ?: arg.asText() ?: throw StepError("BAD_ARGS", "write needs \"text\"")
+        if (text.isBlank()) throw StepError("BAD_ARGS", "Nothing to write")
+        if (text.length > 400) throw StepError("BAD_ARGS", "Write up to 400 characters per step")
+        val (w, h) = svc.reader.screenSize()
+        val at = o?.get("at")?.jsonArray
+        val ax = at?.getOrNull(0)?.asText()?.toFloatOrNull() ?: 0.08f
+        val ay = at?.getOrNull(1)?.asText()?.toFloatOrNull() ?: 0.3f
+        val size = (o?.num("size")?.toFloat() ?: 0.05f).coerceIn(0.015f, 0.3f)
+        val right = (o?.num("width")?.toFloat() ?: 0.92f).coerceIn(ax + 0.05f, 1f)
+        val unknown = text.filter { !Handwriting.knows(it) }.toSet()
+        val paths = Handwriting.strokes(text, ax * w, ay * h, size * w, right * w)
+        // Android samples an injected touch about every 16 ms along its path, so a
+        // pen that's too fast for the letter size turns curves into corners. Pace
+        // the pen by the letters instead: about four x-heights a second.
+        val dpPerS = (size * w * WRITE_XHEIGHTS_S / svc.resources.displayMetrics.density).coerceIn(90f, WRITE_DP_S)
+        val bg = pen(paths, dpPerS)
+        return Effect((if (unknown.isEmpty()) "writing ${text.length} chars" else "writing it; can't write ${unknown.joinToString("")}") + bg, settle = bg.isEmpty())
+    }
+
+    /**
+     * Puts each path down as one pen stroke, the pointer moving with the pen.
+     *
+     * Writing takes a while, and Pasiphae shouldn't go blank meanwhile: when the
+     * pen is the last thing in a batch, it writes in the background and the
+     * batch answers at once, so the AI can keep thinking, plan the next part or
+     * talk to you while the pen moves. The next batch waits for the pen first.
+     * Returns "" when it finished here, or a note saying it's still writing.
+     */
+    private suspend fun pen(paths: List<android.graphics.Path>, dpPerSecond: Float): String {
+        val pxPerMs = dpPerSecond * svc.resources.displayMetrics.density / 1000f
+        val strokes = paths.map { p ->
+            val len = android.graphics.PathMeasure(p, false).let { m -> var total = 0f; do { total += m.length } while (m.nextContour()); total }
+            p to (len / pxPerMs).toLong().coerceIn(40, 29_000)
+        }
+        suspend fun put() {
+            for ((p, ms) in strokes) {
+                gate.requireActive()
+                ControlIsland.ensure()
+                overlay.show() // keep the outline up while the pen is out
+                overlay.kind(PointerKind.PEN)
+                if (!gestures.draw(p, ms)) throw StepError("GESTURE_FAILED", "A pen stroke was cancelled")
+                delay(PEN_LIFT_MS)
+            }
+        }
+        if (!penInBackground) { put(); return "" }
+        val seconds = (strokes.sumOf { it.second + PEN_LIFT_MS + 150 } / 1000.0).let { Math.round(it).toInt() }
+        penReport = null
+        TouchWatcher.start(svc, "pen")
+        ControlIsland.begin() // the pen still has the phone: the island stays
+        penJob = background.launch {
+            try {
+                put()
+                penReport = "the pen finished"
+            } catch (e: StepError) {
+                penReport = "the pen stopped: ${e.code} ${e.message}"
+            } catch (e: CancellationException) {
+                penReport = if (Core.haltedAt != 0L) "the user pressed Stop, so the pen stopped" else "the pen was interrupted"
+            } catch (e: Exception) {
+                penReport = "the pen stopped: $e"
+            } finally {
+                ControlIsland.end()
+                TouchWatcher.stop("pen")
+                overlay.kind(PointerKind.POINTER)
+                overlay.hideSoon()
+                penJob = null
+            }
+        }
+        return " · still writing in the background (~${seconds}s); your next phone_act waits for it"
+    }
+
+    /** The pen at work after its batch answered (null when it's idle). */
+    @Volatile private var penJob: kotlinx.coroutines.Job? = null
+
+    /** Stop: the pen lifts mid-drawing and the pointer and outline let go, now. */
+    fun halt() {
+        penJob?.cancel()
+        overlay.letGo()
+    }
+    @Volatile private var penReport: String? = null
+    private var penInBackground = false
+    private val background = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default)
+
+    /**
+     * Every other kind of touch Android knows:
+     *   double_tap T
+     *   pinch {at: T|[x,y], scale: 2 (zoom in) | 0.5 (zoom out), ms}
+     *   rotate {at, degrees: 90 (clockwise; negative = anticlockwise), ms}
+     *   drag {from: T|[x,y], to: T|[x,y], hold_ms: 650, ms: 600}   press, hold, move, let go
+     *   fling "up"|"down"|"left"|"right" | {dir, at}                a fast flick
+     *   two_finger_swipe {dir, at, ms}
+     *   gesture {fingers: [{path: [[x,y],…], start_ms, ms}, …]}       anything else, up to 10 fingers
+     * Coordinates are 0–1 of the screen; T is anything tap takes.
+     */
+    private inner class Moves(val op: String, val arg: JsonElement) {
+        val o = arg as? JsonObject
+        val w = svc.reader.screenSize().first.toFloat()
+        val h = svc.reader.screenSize().second.toFloat()
+
+        suspend fun run(): String = when (op) {
+            "double_tap" -> {
+                val (x, y) = spot(arg, w / 2 to h / 2)
+                pointAt(x, y, "Double-tapping")
+                overlay.ripple(x, y)
+                touch(listOf(Gestures.Finger(dot(x, y), 0, 40), Gestures.Finger(dot(x, y), 140, 40)))
+                "double tap"
+            }
+            "pinch" -> {
+                val (cx, cy) = spot(o?.get("at"), w / 2 to h / 2)
+                val scale = (o?.num("scale") ?: 2.0).toFloat().coerceIn(0.1f, 10f)
+                val ms = (o?.num("ms") ?: 450.0).toLong()
+                val d0 = if (scale >= 1f) w * 0.10f else w * 0.38f
+                val d1 = (d0 * scale).coerceIn(w * 0.04f, w * 0.9f)
+                val k = 0.7071f / 2f
+                touch(listOf(
+                    Gestures.Finger(line(cx - d0 * k, cy - d0 * k, cx - d1 * k, cy - d1 * k), 0, ms),
+                    Gestures.Finger(line(cx + d0 * k, cy + d0 * k, cx + d1 * k, cy + d1 * k), 0, ms),
+                ))
+                if (scale >= 1f) "zoomed in" else "zoomed out"
+            }
+            "rotate" -> {
+                val (cx, cy) = spot(o?.get("at"), w / 2 to h / 2)
+                val deg = (o?.num("degrees") ?: 90.0).toFloat()
+                val ms = (o?.num("ms") ?: 600.0).toLong()
+                val r = w * 0.16f
+                fun arc(from: Float) = android.graphics.Path().apply {
+                    val steps = 24
+                    for (i in 0..steps) {
+                        val a = Math.toRadians((from + deg * i / steps).toDouble())
+                        val x = cx + r * kotlin.math.cos(a).toFloat()
+                        val y = cy + r * kotlin.math.sin(a).toFloat()
+                        if (i == 0) moveTo(x, y) else lineTo(x, y)
+                    }
+                }
+                touch(listOf(Gestures.Finger(arc(-135f), 0, ms), Gestures.Finger(arc(45f), 0, ms)))
+                "rotated ${deg.toInt()}°"
+            }
+            "drag" -> {
+                val (x1, y1) = spot(o?.get("from") ?: throw StepError("BAD_ARGS", "drag needs \"from\""), 0f to 0f)
+                val (x2, y2) = spot(o.get("to") ?: throw StepError("BAD_ARGS", "drag needs \"to\""), 0f to 0f)
+                if (!gestures.drag(x1, y1, x2, y2, (o.num("hold_ms") ?: 650.0).toLong(), (o.num("ms") ?: 600.0).toLong())) {
+                    throw StepError("GESTURE_FAILED", "The drag was cancelled")
+                }
+                "dragged"
+            }
+            "fling" -> {
+                val dir = o?.str("dir") ?: arg.asText() ?: "up"
+                val (cx, cy) = spot(o?.get("at"), w / 2 to h / 2)
+                val (dx, dy) = dirVector(dir, w * 0.45f, h * 0.45f)
+                touch(listOf(Gestures.Finger(line(cx - dx / 2, cy - dy / 2, cx + dx / 2, cy + dy / 2), 0, 110)))
+                "flung $dir"
+            }
+            "two_finger_swipe" -> {
+                val dir = o?.str("dir") ?: arg.asText() ?: "up"
+                val (cx, cy) = spot(o?.get("at"), w / 2 to h / 2)
+                val ms = (o?.num("ms") ?: 320.0).toLong()
+                val (dx, dy) = dirVector(dir, w * 0.4f, h * 0.35f)
+                val gap = w * 0.06f
+                val (ox, oy) = if (dx != 0f) 0f to gap else gap to 0f
+                touch(listOf(
+                    Gestures.Finger(line(cx - ox - dx / 2, cy - oy - dy / 2, cx - ox + dx / 2, cy - oy + dy / 2), 0, ms),
+                    Gestures.Finger(line(cx + ox - dx / 2, cy + oy - dy / 2, cx + ox + dx / 2, cy + oy + dy / 2), 0, ms),
+                ))
+                "two-finger swipe $dir"
+            }
+            "gesture" -> {
+                val list = o?.get("fingers")?.jsonArray ?: throw StepError("BAD_ARGS", "gesture needs \"fingers\": [{path, start_ms, ms}]")
+                val fingers = list.mapIndexed { i, f ->
+                    val fo = f as? JsonObject ?: throw StepError("BAD_ARGS", "finger ${i + 1} must be {path, start_ms, ms}")
+                    val pts = fo["path"]?.jsonArray?.map { p ->
+                        val a = p as? JsonArray
+                        val x = a?.getOrNull(0)?.asText()?.toFloatOrNull()
+                        val y = a?.getOrNull(1)?.asText()?.toFloatOrNull()
+                        if (x == null || y == null || x !in 0f..1f || y !in 0f..1f) throw StepError("BAD_ARGS", "finger ${i + 1}: points are [x, y] in 0–1")
+                        x * w to y * h
+                    } ?: throw StepError("BAD_ARGS", "finger ${i + 1} needs a path")
+                    if (pts.isEmpty()) throw StepError("BAD_ARGS", "finger ${i + 1} has an empty path")
+                    val path = android.graphics.Path().apply {
+                        moveTo(pts[0].first, pts[0].second)
+                        pts.drop(1).forEach { lineTo(it.first, it.second) }
+                    }
+                    Gestures.Finger(path, (fo.num("start_ms") ?: 0.0).toLong(), (fo.num("ms") ?: 300.0).toLong())
+                }
+                if (fingers.size > 10) throw StepError("BAD_ARGS", "Up to 10 fingers")
+                touch(fingers)
+                "${fingers.size}-finger gesture"
+            }
+            else -> throw StepError("BAD_STEP", "Unknown op $op")
+        }
+
+        private suspend fun touch(f: List<Gestures.Finger>) {
+            if (!gestures.fingers(f)) throw StepError("GESTURE_FAILED", "The gesture was cancelled")
+        }
+
+        private fun dot(x: Float, y: Float) = android.graphics.Path().apply { moveTo(x, y) }
+        private fun line(x1: Float, y1: Float, x2: Float, y2: Float) = android.graphics.Path().apply {
+            moveTo(x1.coerceIn(1f, w - 1), y1.coerceIn(1f, h - 1)); lineTo(x2.coerceIn(1f, w - 1), y2.coerceIn(1f, h - 1))
+        }
+
+        /** The way the finger moves for a direction (finger "up" moves content down the page). */
+        private fun dirVector(dir: String, dx: Float, dy: Float) = when (dir.lowercase()) {
+            "up" -> 0f to -dy
+            "down" -> 0f to dy
+            "left" -> -dx to 0f
+            "right" -> dx to 0f
+            else -> throw StepError("BAD_ARGS", "dir is up, down, left or right")
+        }
+
+        /** [x,y] in 0–1, or anything tap takes (its centre). */
+        private fun spot(spec: JsonElement?, default: Pair<Float, Float>): Pair<Float, Float> {
+            if (spec == null) return default
+            (spec as? JsonArray)?.let { a ->
+                val x = a.getOrNull(0)?.asText()?.toFloatOrNull()
+                val y = a.getOrNull(1)?.asText()?.toFloatOrNull()
+                if (x != null && y != null && x in 0f..1f && y in 0f..1f) return x * w to y * h
+            }
+            return when (val t = targets.resolve(spec)) {
+                is Target.Point -> t.x to t.y
+                is Target.Node -> t.bounds().let { b ->
+                    if (b.isEmpty) throw StepError("NOT_VISIBLE", "\"${t.label}\" is not on screen")
+                    b.exactCenterX() to b.exactCenterY()
+                }
+            }
         }
     }
 
@@ -714,10 +1165,20 @@ class Executor(private val svc: PasiphaeService) {
     }
 
     companion object {
-        val OPS = listOf("open_app", "open_url", "tap", "long_press", "type", "key", "scroll", "read", "swipe", "wait_for", "sleep")
+        val OPS = listOf(
+            "open_app", "open_url", "tap", "long_press", "double_tap", "type", "key", "scroll", "read", "swipe", "fling",
+            "two_finger_swipe", "pinch", "rotate", "drag", "gesture", "draw", "write", "wait_for", "sleep",
+        )
+        /** Pen speeds, in dp per second: a calm hand for writing, a little quicker for drawing. */
+        const val WRITE_DP_S = 330f
+        const val WRITE_XHEIGHTS_S = 4f
+        const val DRAW_DP_S = 240f
+        const val MAX_STROKES = 300
         /** Labels like "@2131823438": an app forgot to resolve its string resource. */
         private val UNRESOLVED_LABEL = Regex("^@\\d+$")
         const val MAX_READ_SCROLLS = 25
+        const val FINGER_SCROLL_MS = 260L
+        const val PEN_LIFT_MS = 30L
         const val FIELD_WAIT_MS = 2500L
         const val RETYPE_DELAY_MS = 400L
         const val MAX_STEPS = 40

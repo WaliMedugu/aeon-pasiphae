@@ -242,7 +242,7 @@ class _SummonState extends State<_Summon> with TickerProviderStateMixin {
 
   @override
   Widget build(BuildContext context) {
-    if (!_up) return const ColoredBox(color: Orbit.space);
+    if (!_up) return ColoredBox(color: Orbit.space);
     final fade = CurvedAnimation(parent: _in, curve: Curves.easeOutCubic, reverseCurve: Curves.easeInCubic);
     final sharp = _sharp, soft = _soft;
     return CallbackShortcuts(
@@ -258,7 +258,7 @@ class _SummonState extends State<_Summon> with TickerProviderStateMixin {
               fit: StackFit.expand,
               children: [
                 // Your screen as it was, melting into a soft, dusky version of itself.
-                if (sharp != null) Image.memory(sharp, fit: BoxFit.fill, gaplessPlayback: true) else const ColoredBox(color: Orbit.space),
+                if (sharp != null) Image.memory(sharp, fit: BoxFit.fill, gaplessPlayback: true) else ColoredBox(color: Orbit.space),
                 if (soft != null) Opacity(opacity: fade.value, child: Image.memory(soft, fit: BoxFit.fill, gaplessPlayback: true, filterQuality: FilterQuality.medium)),
                 ColoredBox(color: Color.lerp(Colors.transparent, const Color(0x9909090B), fade.value)!),
                 // The same living light the phone wears while Pasiphae is with you.
@@ -299,7 +299,7 @@ class _SummonState extends State<_Summon> with TickerProviderStateMixin {
                                   child: Text(
                                     _reply!,
                                     textAlign: TextAlign.center,
-                                    style: const TextStyle(color: Orbit.ink, fontSize: 20, height: 1.4, fontWeight: FontWeight.w400),
+                                    style: TextStyle(color: Orbit.ink, fontSize: 20, height: 1.4, fontWeight: FontWeight.w400),
                                   ),
                                 ),
                         ),

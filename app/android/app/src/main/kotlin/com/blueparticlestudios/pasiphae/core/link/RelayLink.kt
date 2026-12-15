@@ -61,6 +61,14 @@ class RelayLink(private val context: Context, private val dispatcher: Dispatcher
     @Volatile private var stopped = true
     private val requests = ConcurrentHashMap<String, CompletableDeferred<JsonObject>>()
 
+    /** Tool calls being served right now, so Stop can cut them off. */
+    private val calls = ConcurrentHashMap.newKeySet<Job>()
+
+    /** Stop: every call in flight is cancelled; each answers STOPPED (see [serve]). */
+    fun cancelCalls() {
+        for (j in calls) j.cancel()
+    }
+
     private val netCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
             // Network came back: don't wait for the backoff timer.
@@ -143,7 +151,14 @@ class RelayLink(private val context: Context, private val dispatcher: Dispatcher
                     // Deliver answers given while we were reconnecting.
                     while (true) webSocket.send(Core.outbox.poll() ?: break)
                 }
-                "call" -> scope.launch { serve(webSocket, msg) }
+                "call" -> {
+                    val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) { serve(webSocket, msg) }
+                    calls += job
+                    job.invokeOnCompletion { calls -= job }
+                    job.start()
+                }
+                // Stop pressed elsewhere (the PC app, another screen): halt here too.
+                "halt" -> Core.halt(hold = false)
                 "approval" -> {
                     val id = msg.str("id") ?: return
                     val client = msg.str("client") ?: "An app"
@@ -210,7 +225,19 @@ class RelayLink(private val context: Context, private val dispatcher: Dispatcher
             put("tool", msg["tool"] ?: JsonPrimitive("?"))
             put("args", msg["args"] ?: JsonObject(emptyMap()))
         }
-        val body = Json.parseToJsonElement(dispatcher.handle(call.toString(), source = "relay"))
+        val body = try {
+            Json.parseToJsonElement(dispatcher.handle(call.toString(), source = "relay"))
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            // Stopped mid-call: answer at once, so the server isn't left waiting on it.
+            ws.send(buildJsonObject {
+                put("type", "result"); put("id", id)
+                put("body", buildJsonObject {
+                    put("id", id); put("ok", false)
+                    put("error", buildJsonObject { put("code", "STOPPED"); put("message", Dispatcher.STOPPED_MESSAGE) })
+                })
+            }.toString())
+            throw e
+        }
         ws.send(buildJsonObject { put("type", "result"); put("id", id); put("body", body) }.toString())
     }
 

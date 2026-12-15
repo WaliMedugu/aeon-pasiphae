@@ -48,4 +48,28 @@ object Core {
         config.paused = paused
         onPausedChanged?.invoke(paused)
     }
+
+    /**
+     * When Stop was last pressed (0: not since the last request). Unlike Pause
+     * this isn't a setting: it ends what's running now and turns away the
+     * stragglers a run sends before the server notices (see SafetyGate).
+     */
+    @Volatile var haltedAt = 0L
+
+    /**
+     * Stop, now. Every tool call in flight is cancelled where it stands (a batch
+     * mid-step, a wait, a pending approval, the pen), and the outline lets go.
+     * [hold]: also refuse new calls until the next request starts ([clearHalt]).
+     */
+    fun halt(hold: Boolean = true) {
+        if (hold) haltedAt = System.currentTimeMillis()
+        // Every link's calls (relay: Claude, Metis, the bar; USB), each answering STOPPED.
+        com.blueparticlestudios.pasiphae.core.link.Dispatcher.cancelAll()
+        link?.cancelCalls()
+        try { PasiphaeService.instance?.executor?.halt() } catch (_: UninitializedPropertyAccessException) {}
+        com.blueparticlestudios.pasiphae.core.act.ControlIsland.halted()
+    }
+
+    /** A new request from you: calls are welcome again. */
+    fun clearHalt() { haltedAt = 0L }
 }

@@ -1,12 +1,13 @@
 import 'package:flutter/material.dart';
 
 import '../core_api.dart';
+import '../ui/icons.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
-import 'home_screen.dart' show describe, detailLine, entryIcon;
-import '../ui/icons.dart';
+import 'home_screen.dart' show describe, detailLine, entryIcon, entryTone;
 
-/// Everything Claude did on this phone, as a timeline. Stored only on the phone.
+/// Everything Claude did on this phone, as a timeline grouped by day. Stored only
+/// on the phone. The shell draws the page title; this starts with the content.
 class ActivityScreen extends StatefulWidget {
   const ActivityScreen({super.key, required this.api});
 
@@ -38,7 +39,7 @@ class _ActivityScreenState extends State<ActivityScreen> {
         content: const Text('This permanently deletes the activity log on this phone.'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
-          TextButton(onPressed: () => Navigator.pop(c, true), child: const Text('Clear', style: TextStyle(color: Orbit.rose))),
+          TextButton(onPressed: () => Navigator.pop(c, true), child: Text('Clear', style: TextStyle(color: Orbit.rose))),
         ],
       ),
     );
@@ -51,119 +52,142 @@ class _ActivityScreenState extends State<ActivityScreen> {
   @override
   Widget build(BuildContext context) {
     final entries = _entries;
+    final t = Theme.of(context).textTheme;
     return RefreshIndicator(
       onRefresh: _load,
+      color: Orbit.ink,
+      backgroundColor: Orbit.spaceHigh,
       child: ListView(
-        padding: const EdgeInsets.fromLTRB(20, 8, 20, 120),
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: EdgeInsets.fromLTRB(20, 4, 20, 40 + MediaQuery.paddingOf(context).bottom),
         children: [
-          ScreenTitle(
-            'Activity',
-            subtitle: 'Every step Claude took here. Kept only on this phone.',
-            trailing: IconButton(
-              onPressed: entries == null || entries.isEmpty ? null : _clear,
-              icon: const Icon(Ic.broom, color: Orbit.inkFaint),
-              tooltip: 'Clear',
-            ),
+          // The page's one action sits quietly beside its one line of context.
+          Row(
+            children: [
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.only(left: 4),
+                  child: Text('Every step Claude took here. Kept only on this phone.', style: t.bodyMedium),
+                ),
+              ),
+              const SizedBox(width: 8),
+              TextButton.icon(
+                onPressed: entries == null || entries.isEmpty ? null : _clear,
+                style: TextButton.styleFrom(
+                  foregroundColor: Orbit.inkSoft,
+                  disabledForegroundColor: Orbit.inkFaint.withValues(alpha: 0.6),
+                  minimumSize: const Size(44, 44),
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                ),
+                icon: const Icon(Ic.broom, size: 18),
+                label: const Text('Clear'),
+              ),
+            ],
           ),
-          const SizedBox(height: 18),
           if (entries == null)
             const Padding(padding: EdgeInsets.all(32), child: Center(child: CircularProgressIndicator()))
           else if (entries.isEmpty)
-            const _Empty()
+            const EmptyNote(title: 'Nothing yet', body: 'When Claude uses your phone, every step appears here.')
           else
-            GlassCard(
-              padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
-              child: Column(
-                children: [
-                  for (final (i, e) in entries.indexed) _TimelineRow(e, first: i == 0, last: i == entries.length - 1),
-                ],
+            for (final (day, items) in _byDay(entries)) ...[
+              SectionLabel(_dayLabel(day)),
+              GlassCard(
+                padding: const EdgeInsets.fromLTRB(16, 4, 14, 4),
+                child: Column(children: [for (final e in items) _EntryRow(e)]),
               ),
-            ),
+            ],
         ],
       ),
     );
   }
 }
 
-class _TimelineRow extends StatelessWidget {
-  const _TimelineRow(this.e, {required this.first, required this.last});
+/// Consecutive entries grouped by calendar day, keeping the log's order.
+List<(DateTime, List<AuditEntry>)> _byDay(List<AuditEntry> entries) {
+  final groups = <(DateTime, List<AuditEntry>)>[];
+  for (final e in entries) {
+    final d = DateTime(e.time.year, e.time.month, e.time.day);
+    if (groups.isNotEmpty && groups.last.$1 == d) {
+      groups.last.$2.add(e);
+    } else {
+      groups.add((d, [e]));
+    }
+  }
+  return groups;
+}
+
+const _weekdays = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+const _months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+
+/// "Today", "Yesterday", "Monday 8 December" (the year only when it isn't this one).
+String _dayLabel(DateTime day) {
+  final now = DateTime.now();
+  final today = DateTime(now.year, now.month, now.day);
+  final diff = today.difference(day).inDays;
+  if (diff == 0) return 'Today';
+  if (diff == 1) return 'Yesterday';
+  final base = '${_weekdays[day.weekday - 1]} ${day.day} ${_months[day.month - 1]}';
+  return day.year == now.year ? base : '$base ${day.year}';
+}
+
+/// One step: a bare icon, what happened, why (if it matters), and the time.
+/// Ochre when it waited for your OK, brick when it failed or was stopped.
+class _EntryRow extends StatelessWidget {
+  const _EntryRow(this.e);
 
   final AuditEntry e;
-  final bool first;
-  final bool last;
 
   @override
   Widget build(BuildContext context) {
-    final color = e.ok ? Orbit.violet : Orbit.rose;
-    final t = e.time;
-    final clock = '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}:${t.second.toString().padLeft(2, '0')}';
-    final detail = detailLine(e) ?? '';
-    return IntrinsicHeight(
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          SizedBox(
-            width: 30,
-            child: Column(
-              children: [
-                Expanded(child: Container(width: 1.4, color: first ? Colors.transparent : Orbit.hairline)),
-                Container(
-                  width: 26,
-                  height: 26,
-                  decoration: BoxDecoration(shape: BoxShape.circle, color: color.withValues(alpha: 0.14), border: Border.all(color: color.withValues(alpha: 0.5))),
-                  child: Icon(entryIcon(e), size: 14, color: color),
-                ),
-                Expanded(child: Container(width: 1.4, color: last ? Colors.transparent : Orbit.hairline)),
-              ],
-            ),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 10),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Text(describe(e), style: Theme.of(context).textTheme.titleMedium?.copyWith(fontSize: 14)),
-                  if (detail.isNotEmpty)
-                    Text(detail, maxLines: 2, overflow: TextOverflow.ellipsis, style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Orbit.inkSoft)),
-                ],
+    final t = Theme.of(context).textTheme;
+    final tone = entryTone(e);
+    final time = e.time;
+    String two(int n) => n.toString().padLeft(2, '0');
+    final clock = '${two(time.hour)}:${two(time.minute)}:${two(time.second)}';
+    final detail = detailLine(e);
+    final source = e.source == null ? null : (e.source == 'relay' ? 'remote' : e.source!);
+    return MergeSemantics(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 48),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 10),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(top: 1),
+                child: Icon(entryIcon(e), size: 20, color: tone ?? Orbit.inkSoft),
               ),
-            ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(describe(e), style: t.titleMedium?.copyWith(fontSize: 15, fontWeight: FontWeight.w400)),
+                    if (detail != null && detail.isNotEmpty) ...[
+                      const SizedBox(height: 2),
+                      Text(detail, maxLines: 2, overflow: TextOverflow.ellipsis, style: t.bodySmall?.copyWith(fontSize: 13.5, color: tone ?? Orbit.inkSoft)),
+                    ],
+                  ],
+                ),
+              ),
+              const SizedBox(width: 10),
+              Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    Text(clock, style: TextStyle(fontFamily: Orbit.mono, fontSize: 12, color: Orbit.inkFaint)),
+                    if (source != null) ...[
+                      const SizedBox(height: 2),
+                      Text(source, style: TextStyle(fontFamily: Orbit.mono, fontSize: 11, color: Orbit.inkFaint)),
+                    ],
+                  ],
+                ),
+              ),
+            ],
           ),
-          Padding(
-            padding: const EdgeInsets.only(top: 12),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: [
-                Text(clock, style: const TextStyle(fontFamily: Orbit.mono, fontSize: 11, color: Orbit.inkFaint)),
-                if (e.source != null)
-                  Text(e.source == 'relay' ? 'remote' : e.source!, style: const TextStyle(fontFamily: Orbit.mono, fontSize: 10, color: Orbit.inkFaint)),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _Empty extends StatelessWidget {
-  const _Empty();
-
-  @override
-  Widget build(BuildContext context) {
-    return GlassCard(
-      padding: const EdgeInsets.all(28),
-      child: Column(
-        children: [
-          const Icon(Ic.moon, size: 40, color: Orbit.inkFaint),
-          const SizedBox(height: 12),
-          Text('Quiet sky', style: Theme.of(context).textTheme.titleLarge),
-          const SizedBox(height: 6),
-          Text('When Claude uses your phone, every step appears here.', textAlign: TextAlign.center, style: Theme.of(context).textTheme.bodyMedium),
-        ],
+        ),
       ),
     );
   }

@@ -1,5 +1,6 @@
 package com.blueparticlestudios.pasiphae.core.safety
 
+import com.blueparticlestudios.pasiphae.core.Core
 import com.blueparticlestudios.pasiphae.core.StepError
 import com.blueparticlestudios.pasiphae.core.norm
 import com.blueparticlestudios.pasiphae.core.store.Config
@@ -30,6 +31,14 @@ class SafetyGate(private val config: Config, private val approvals: Approvals) {
 
     fun requireActive() {
         if (config.paused) throw StepError("PAUSED", "The user paused Pasiphae on the phone. Ask them to resume it; don't retry.")
+        // After Stop, a run can still send a call or two before the server notices.
+        // Core.haltedAt is when Stop was pressed (0 once a new request clears it).
+        // Refused until the next request clears it, but never longer than
+        // HALT_MAX_MS: Claude Desktop uses this gate too and can't clear it.
+        val at = Core.haltedAt
+        if (at != 0L && System.currentTimeMillis() - at < HALT_MAX_MS) {
+            throw StepError("STOPPED", "The user pressed Stop. End the task now; don't retry.")
+        }
     }
 
     fun requireVisible(pkg: String?) {
@@ -58,7 +67,15 @@ class SafetyGate(private val config: Config, private val approvals: Approvals) {
      * Call before an irreversible action. Suspends for pacing or for your approval.
      * @return how it was allowed ("trusted" / "approved on phone"), for the audit log.
      */
-    suspend fun allowSend(pkg: String, appLabel: String, what: String, text: String?, allowDuplicate: Boolean, said: String? = null): String {
+    suspend fun allowSend(
+        pkg: String,
+        appLabel: String,
+        what: String,
+        text: String?,
+        allowDuplicate: Boolean,
+        said: String? = null,
+        onScreen: List<String> = emptyList(),
+    ): String {
         requireActive()
         requireCanAct(pkg)
         val now = System.currentTimeMillis()
@@ -82,15 +99,20 @@ class SafetyGate(private val config: Config, private val approvals: Approvals) {
             if (sends.size >= MAX_SENDS_PER_MIN) throw StepError("RATE_LIMITED", "Too many sends this minute across apps. Wait.")
         }
 
-        val how = when (level(pkg)) {
-            Trust.TRUSTED -> "trusted"
-            // You dictated these exact words to your own assistant: that's your OK.
-            else -> if (saidIt(said, text)) "you asked for it" else {
-                val preview = text?.let { "\n\n“${it.take(400)}”" } ?: ""
-                val ok = approvals.awaitAction("Let Claude $what in $appLabel?", "Claude wants to $what.$preview", APPROVAL_TIMEOUT_MS)
-                if (!ok) throw StepError("NEEDS_APPROVAL", "The user didn't approve \"$what\" in $appLabel on the phone (denied or no answer). Don't retry unless they ask.")
-                "approved on phone"
-            }
+        // Money and bank apps: always your explicit OK, with fingerprint, whatever was said.
+        val serious = isSerious(pkg, appLabel, what)
+        val how = when {
+            serious -> null
+            level(pkg) == Trust.TRUSTED -> "trusted"
+            // Your own request already said to do this: that's your OK.
+            saidIt(said, text) -> "you asked for it"
+            asked(said, pkg, appLabel, what, text, onScreen) -> "your request covers it"
+            else -> null
+        } ?: run {
+            val preview = text?.let { "\n\n“${it.take(400)}”" } ?: ""
+            val ok = approvals.awaitAction("Let Pasiphae $what in $appLabel?", "Pasiphae wants to $what.$preview", APPROVAL_TIMEOUT_MS, serious)
+            if (!ok) throw StepError("NEEDS_APPROVAL", "The user didn't approve \"$what\" in $appLabel on the phone (denied or no answer). Don't retry unless they ask.")
+            "approved on phone"
         }
 
         // Human rhythm between sends in the same app (also keeps anti-spam systems calm).
@@ -101,6 +123,38 @@ class SafetyGate(private val config: Config, private val approvals: Approvals) {
         }
         return how
     }
+
+    /** Money moving, or anything in a bank/payments app. */
+    private fun isSerious(pkg: String, appLabel: String, what: String): Boolean =
+        MONEY_WORDS.containsMatchIn(what) || FINANCE_APP.containsMatchIn(pkg) || FINANCE_APP.containsMatchIn(appLabel)
+
+    /**
+     * Does your own request (never screen text) already cover this action?
+     * Yes when you asked for this kind of action (send/reply/tell… or delete/remove…)
+     * AND named where: the app, or the person/chat now on screen, or the words
+     * being sent are mostly yours. "Text Sam I'm late" covers sending in Sam's chat;
+     * "reply to my WhatsApp messages" covers replies in WhatsApp.
+     */
+    private fun asked(said: String?, pkg: String, appLabel: String, what: String, text: String?, onScreen: List<String>): Boolean {
+        val s = loose(said)
+        if (s.isEmpty()) return false
+        val words = s.split(' ').toSet()
+        val kind = if (DELETE_WORDS.containsMatchIn(what)) DELETE_INTENT else SEND_INTENT
+        if (!kind.containsMatchIn(s)) return false
+        // Named the app ("on WhatsApp", "in Instagram").
+        val app = loose(appLabel).split(' ').filter { it.length >= 3 }
+        if (app.isNotEmpty() && app.all { it in words }) return true
+        if (loose(pkg.substringAfterLast('.')).let { it.length >= 4 && it in words }) return true
+        // Named who it's for, and that's whose chat is open (the screen's header).
+        val names = words.filter { it.length >= 3 && it !in COMMON }
+        if (names.isNotEmpty() && onScreen.any { line -> loose(line).split(' ').any { it in names } }) return true
+        // Most of the words being sent are your own.
+        val sent = loose(text).split(' ').filter { it.length >= 3 }
+        if (sent.size >= 2 && sent.count { it in words } * 2 >= sent.size) return true
+        return false
+    }
+
+    private fun loose(s: String?) = (s ?: "").lowercase().replace(Regex("[^\\p{L}\\p{N}\\s]"), " ").replace(Regex("\\s+"), " ").trim()
 
     /** The text being sent appears in what you yourself asked for. */
     private fun saidIt(said: String?, text: String?): Boolean {
@@ -116,6 +170,9 @@ class SafetyGate(private val config: Config, private val approvals: Approvals) {
     }
 
     companion object {
+        /** The longest a Stop keeps turning calls away without a new request. */
+        const val HALT_MAX_MS = 10_000L
+
         val ALWAYS_BLOCKED = setOf(
             "com.blueparticlestudios.pasiphae",
             "com.anthropic.claude",
@@ -129,6 +186,26 @@ class SafetyGate(private val config: Config, private val approvals: Approvals) {
             "\\b(send|sent|post|publish|reply|comment|share|submit|delete|remove|erase|pay|buy|purchase|order|checkout|" +
                 "transfer|withdraw|confirm|tweet|upload|forward|invite|accept|unsubscribe|block|report)\\b",
             RegexOption.IGNORE_CASE,
+        )
+        private val MONEY_WORDS = Regex("\\b(pay|payment|buy|purchase|order|checkout|transfer|withdraw|deposit|send money|tip|donate|subscribe)\\b", RegexOption.IGNORE_CASE)
+        private val FINANCE_APP = Regex(
+            "bank|banking|wallet|pay\\b|payments?|paypal|venmo|cashapp|cash app|zelle|revolut|wise|monzo|chime|klarna|" +
+                "crypto|coinbase|binance|kraken|trading|broker|robinhood|invest|finance|opay|palmpay|kuda|moniepoint|jazzcash|easypaisa",
+            RegexOption.IGNORE_CASE,
+        )
+        private val DELETE_WORDS = Regex("\\b(delete|remove|erase|clear|unsubscribe|block|report)\\b", RegexOption.IGNORE_CASE)
+        private val SEND_INTENT = Regex(
+            "\\b(send|text|message|msg|dm|reply|respond|answer|tell|ask|say|let \\w+ know|post|share|forward|comment|write|wish|invite|accept|submit|upload|tweet|congratulate|thank|remind)\\b",
+        )
+        private val DELETE_INTENT = Regex("\\b(delete|remove|erase|clear|unsubscribe|block|report|get rid of)\\b")
+        /** Words that aren't names (so "tell him I'm late" doesn't match any chat). */
+        private val COMMON = setOf(
+            "send", "text", "message", "reply", "tell", "that", "this", "the", "and", "for", "with", "saying", "say", "him", "her",
+            "them", "they", "his", "hers", "their", "you", "your", "my", "mine", "our", "about", "please", "can", "could", "would",
+            "will", "just", "also", "then", "now", "today", "tomorrow", "late", "running", "back", "what", "when", "where", "how",
+            "all", "any", "new", "unread", "messages", "chat", "chats", "group", "app", "phone", "pasiphae", "hey", "okay", "yes",
+            "not", "don", "dont", "it's", "its", "i'm", "im", "are", "was", "has", "have", "get", "got", "let", "know", "ask", "post",
+            "share", "forward", "answer", "respond", "write", "from", "into", "onto", "out", "off", "over", "who", "one", "two",
         )
         const val DUPLICATE_WINDOW_MS = 120_000L
         const val MAX_SENDS_PER_APP_MIN = 10

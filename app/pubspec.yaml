@@ -39,7 +39,6 @@ dependencies:
   shared_preferences: ^2.5.6
   google_sign_in: ^7.2.0
   speech_to_text: ^7.5.0
-  lucide_icons_flutter: ^4.0.3
   record: ^7.2.0
   audioplayers: ^6.8.1
   ffi: ^2.2.0
@@ -82,6 +81,18 @@ flutter:
           weight: 600
         - asset: assets/fonts/Geist-700.ttf
           weight: 700
+    - family: SourceSerif4
+      fonts:
+        - asset: assets/fonts/SourceSerif4-Variable.ttf
+    - family: PhosphorLight
+      fonts:
+        - asset: assets/fonts/PhosphorLight.ttf
+    - family: PhosphorRegular
+      fonts:
+        - asset: assets/fonts/PhosphorRegular.ttf
+    - family: PhosphorFill
+      fonts:
+        - asset: assets/fonts/PhosphorFill.ttf
     - family: GeistMono
       fonts:
         - asset: assets/fonts/GeistMono-400.ttf
@@ -125,6 +136,6 @@ flutter_launcher_icons:
   android: true
   ios: false
   image_path: assets/brand/icon.png
-  adaptive_icon_background: "#080609"
+  adaptive_icon_background: "#3F4FA0"
   adaptive_icon_foreground: assets/brand/icon_fg.png
   min_sdk_android: 30

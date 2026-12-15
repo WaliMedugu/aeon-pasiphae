@@ -8,6 +8,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../account.dart';
 import '../core_api.dart';
 import 'pc_link.dart';
+import '../ui/mark.dart';
 import '../ui/orb.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
@@ -89,67 +90,131 @@ class _OnboardingState extends State<Onboarding> {
       OnboardingStep.connect => _ConnectStep(status: _status, onDone: _finish),
     };
     return Scaffold(
-      body: OrbitBackground(
-        child: SafeArea(
-          child: Column(
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(12, 6, 12, 0),
+      backgroundColor: Orbit.space,
+      body: SafeArea(
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(8, 4, 8, 0),
+              child: SizedBox(
+                height: 56,
                 child: Row(
                   children: [
-                    if (_step != OnboardingStep.welcome)
-                      IconButton(
-                        tooltip: 'Back',
-                        onPressed: () => _go(OnboardingStep.values[_step.index - 1]),
-                        icon: const Icon(Ic.back, color: Orbit.inkSoft),
-                      )
-                    else
-                      const SizedBox(width: 48),
-                    Expanded(child: _Dots(index: _step.index, count: OnboardingStep.values.length)),
-                    TextButton(onPressed: _finish, child: const Text('Skip', style: TextStyle(color: Orbit.inkFaint))),
+                    SizedBox(
+                      width: 88,
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: _step == OnboardingStep.welcome
+                            ? null
+                            : IconCircle(icon: Ic.back, tooltip: 'Back', onTap: () => _go(OnboardingStep.values[_step.index - 1])),
+                      ),
+                    ),
+                    Expanded(child: _Steps(index: _step.index, count: OnboardingStep.values.length)),
+                    SizedBox(
+                      width: 88,
+                      child: Align(
+                        alignment: Alignment.centerRight,
+                        child: TextButton(
+                          onPressed: _finish,
+                          style: TextButton.styleFrom(minimumSize: const Size(44, 44), foregroundColor: Orbit.inkSoft),
+                          child: const Text('Skip'),
+                        ),
+                      ),
+                    ),
                   ],
                 ),
               ),
-              Expanded(
-                child: AnimatedSwitcher(
-                  duration: const Duration(milliseconds: 320),
-                  switchInCurve: Curves.easeOutCubic,
-                  transitionBuilder: (child, anim) => FadeTransition(
-                    opacity: anim,
-                    child: SlideTransition(position: Tween(begin: const Offset(0.04, 0), end: Offset.zero).animate(anim), child: child),
-                  ),
-                  child: KeyedSubtree(key: ValueKey(_step), child: page),
-                ),
+            ),
+            Expanded(
+              child: AnimatedSwitcher(
+                duration: const Duration(milliseconds: 260),
+                switchInCurve: Curves.easeOutCubic,
+                switchOutCurve: Curves.easeInCubic,
+                transitionBuilder: (child, anim) => FadeTransition(opacity: anim, child: child),
+                child: KeyedSubtree(key: ValueKey(_step), child: page),
               ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );
   }
 }
 
-class _Dots extends StatelessWidget {
-  const _Dots({required this.index, required this.count});
+/// Where you are in the flow: short ink strokes, quiet, with the count read aloud.
+class _Steps extends StatelessWidget {
+  const _Steps({required this.index, required this.count});
 
   final int index;
   final int count;
 
   @override
   Widget build(BuildContext context) {
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.center,
+    return Semantics(
+      label: 'Step ${index + 1} of $count',
+      excludeSemantics: true,
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          for (var i = 0; i < count; i++)
+            AnimatedContainer(
+              duration: const Duration(milliseconds: 260),
+              curve: Curves.easeOutCubic,
+              margin: const EdgeInsets.symmetric(horizontal: 3),
+              width: 18,
+              height: 3,
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(2),
+                color: i <= index ? Orbit.ink : Orbit.hairline,
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Shared page frame: the content scrolls; the actions sit below it, never over it.
+class _Page extends StatelessWidget {
+  const _Page({required this.children, this.button, this.secondary, this.center = false});
+
+  final List<Widget> children;
+  final Widget? button;
+  final Widget? secondary;
+
+  /// Centre short content in the space above the actions (waiting states).
+  final bool center;
+
+  @override
+  Widget build(BuildContext context) {
+    final hasActions = button != null || secondary != null;
+    return Column(
       children: [
-        for (var i = 0; i < count; i++)
-          AnimatedContainer(
-            duration: const Duration(milliseconds: 300),
-            curve: Curves.easeOutCubic,
-            margin: const EdgeInsets.symmetric(horizontal: 3),
-            width: i == index ? 22 : 7,
-            height: 7,
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(4),
-              color: i <= index ? Orbit.violet : Orbit.glassHigh,
+        Expanded(
+          child: LayoutBuilder(
+            builder: (context, box) => SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(28, 12, 28, 24),
+              child: ConstrainedBox(
+                constraints: BoxConstraints(minHeight: center && box.maxHeight > 36 ? box.maxHeight - 36 : 0),
+                child: Column(
+                  mainAxisAlignment: center ? MainAxisAlignment.center : MainAxisAlignment.start,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: children,
+                ),
+              ),
+            ),
+          ),
+        ),
+        if (hasActions)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(24, 8, 24, 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                ?button,
+                if (secondary != null) ...[const SizedBox(height: 6), secondary!],
+              ],
             ),
           ),
       ],
@@ -157,25 +222,61 @@ class _Dots extends StatelessWidget {
   }
 }
 
-/// Shared page frame: scrollable content, primary button pinned at the bottom.
-class _Page extends StatelessWidget {
-  const _Page({required this.children, this.button});
+/// A step's heading, in Pasiphae's serif, with a short line under it.
+class _Heading extends StatelessWidget {
+  const _Heading(this.title, this.body, {this.large = false});
 
-  final List<Widget> children;
-  final Widget? button;
+  final String title;
+  final String body;
+  final bool large;
 
   @override
   Widget build(BuildContext context) {
+    final t = Theme.of(context).textTheme;
     return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Expanded(
-          child: ListView(
-            padding: const EdgeInsets.fromLTRB(24, 8, 24, 16),
-            children: children,
-          ),
-        ),
-        if (button != null) Padding(padding: const EdgeInsets.fromLTRB(24, 0, 24, 16), child: button),
+        Semantics(header: true, child: Text(title, style: large ? t.displaySmall : t.headlineMedium)),
+        const SizedBox(height: 12),
+        Text(body, style: t.bodyLarge),
       ],
+    );
+  }
+}
+
+/// One promise on the welcome page: a bare icon, a line, a sentence.
+class _Point extends StatelessWidget {
+  const _Point(this.icon, this.title, this.body, {this.color});
+
+  final IconData icon;
+  final String title;
+  final String body;
+  final Color? color;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context).textTheme;
+    return MergeSemantics(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 10),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(padding: const EdgeInsets.only(top: 1), child: Icon(icon, size: 24, color: color ?? Orbit.ink)),
+            const SizedBox(width: 16),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(title, style: t.titleMedium),
+                  const SizedBox(height: 3),
+                  Text(body, style: t.bodyMedium),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }
@@ -187,31 +288,21 @@ class _Welcome extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final t = Theme.of(context).textTheme;
     return _Page(
       button: FilledButton(onPressed: onNext, child: const Text('Get started')),
       children: [
-        const SizedBox(height: 12),
-        const Center(child: PresenceOrb(state: OrbState.ready, size: 230)),
-        const SizedBox(height: 8),
-        Text('Meet Pasiphae', style: t.displaySmall, textAlign: TextAlign.center),
-        const SizedBox(height: 12),
-        Text(
-          'Ask, and your phone does it: reads your messages, replies, finds things, taps through apps. From here or from Claude, anywhere.',
-          style: t.bodyLarge,
-          textAlign: TextAlign.center,
-        ),
         const SizedBox(height: 28),
-        const GlassCard(
-          padding: EdgeInsets.fromLTRB(16, 8, 16, 8),
-          child: Column(
-            children: [
-              OrbitRow(dense: true, icon: Ic.hand, iconColor: Orbit.amber, title: 'You approve anything that sends', subtitle: 'Messages, posts and sign-ins wait for your OK.'),
-              OrbitRow(dense: true, icon: Ic.lock, iconColor: Orbit.mint, title: 'Your passwords stay yours', subtitle: 'Password fields, banking and authenticator apps are off limits.'),
-              OrbitRow(dense: true, icon: Ic.pauseCircle, title: 'Stop it in one tap', subtitle: 'Pause from the notification, or press volume-down three times.'),
-            ],
-          ),
+        const Align(alignment: Alignment.centerLeft, child: Crescent(size: 56)),
+        const SizedBox(height: 28),
+        const _Heading(
+          'Meet Pasiphae',
+          'Ask, and your phone does it. It reads your messages, replies, finds things and taps through apps, from here or from Claude.',
+          large: true,
         ),
+        const SizedBox(height: 32),
+        _Point(Ic.hand, 'You approve anything that sends', 'Messages, posts and sign-ins wait for your OK.', color: Orbit.amber),
+        const _Point(Ic.lock, 'Your passwords stay yours', 'Password fields, banking and authenticator apps are off limits.'),
+        const _Point(Ic.pauseCircle, 'Stop it in one tap', 'Pause from the notification, or press volume down three times.'),
       ],
     );
   }
@@ -317,35 +408,33 @@ class _AccountStepState extends State<_AccountStep> {
       return _Page(
         button: FilledButton(onPressed: widget.onNext, child: const Text('Continue')),
         children: [
-          const SizedBox(height: 40),
-          const Center(child: Icon(Ic.verified, size: 64, color: Orbit.mint)),
-          const SizedBox(height: 18),
-          Text('This phone is linked', style: t.headlineMedium, textAlign: TextAlign.center),
-          const SizedBox(height: 8),
-          Text(_acct.email ?? s?.relayHost ?? '', style: t.bodyLarge, textAlign: TextAlign.center),
+          const SizedBox(height: 28),
+          Align(alignment: Alignment.centerLeft, child: Icon(Ic.verified, size: 48, color: Orbit.mint)),
+          const SizedBox(height: 24),
+          _Heading('This phone is linked', _acct.email ?? s?.relayHost ?? ''),
         ],
       );
     }
 
     if (cfg == null) {
-      return _Page(
-        children: [
-          const SizedBox(height: 60),
-          if (_reaching) ...[
-            const Center(child: CircularProgressIndicator()),
+      if (_reaching) {
+        return _Page(
+          center: true,
+          children: [
+            const Center(child: SizedBox(width: 28, height: 28, child: CircularProgressIndicator(strokeWidth: 2.4))),
             const SizedBox(height: 18),
             Text('Reaching Pasiphae…', style: t.bodyLarge, textAlign: TextAlign.center),
-          ] else ...[
-            const Center(child: Icon(Ic.offline, size: 56, color: Orbit.inkFaint)),
-            const SizedBox(height: 16),
-            Text('Can’t reach Pasiphae', style: t.headlineSmall, textAlign: TextAlign.center),
-            const SizedBox(height: 8),
-            Text('Check your internet connection.', style: t.bodyLarge, textAlign: TextAlign.center),
-            const SizedBox(height: 22),
-            FilledButton(onPressed: _retry, child: const Text('Try again')),
-            const SizedBox(height: 8),
-            _OwnRelayButton(api: widget.api, onPaired: widget.onNext),
           ],
+        );
+      }
+      return _Page(
+        button: FilledButton(onPressed: _retry, child: const Text('Try again')),
+        secondary: _OwnRelayButton(api: widget.api, onPaired: widget.onNext),
+        children: [
+          const SizedBox(height: 28),
+          Align(alignment: Alignment.centerLeft, child: Icon(Ic.offline, size: 48, color: Orbit.inkFaint)),
+          const SizedBox(height: 24),
+          const _Heading('Can’t reach Pasiphae', 'Check your internet connection, then try again.'),
         ],
       );
     }
@@ -353,24 +442,21 @@ class _AccountStepState extends State<_AccountStep> {
     // The server has no accounts (a private relay): pair with its link instead.
     if (!_acct.hosted) {
       return _Page(
-        children: [
-          const SizedBox(height: 24),
-          Text('Link your phone', style: t.headlineMedium),
-          const SizedBox(height: 10),
-          Text('This Pasiphae server is private. Pair with the link its owner gave you (npm run setup prints one).', style: t.bodyLarge),
-          const SizedBox(height: 24),
-          _OwnRelayButton(api: widget.api, onPaired: widget.onNext, primary: true),
+        button: _OwnRelayButton(api: widget.api, onPaired: widget.onNext, primary: true),
+        children: const [
+          SizedBox(height: 28),
+          _Heading('Link your phone', 'This Pasiphae server is private. Pair with the link its owner gave you (npm run setup prints one).'),
         ],
       );
     }
 
     if (_linking) {
       return _Page(
+        center: true,
         children: [
-          const SizedBox(height: 80),
-          const Center(child: PresenceOrb(state: OrbState.acting, size: 160)),
-          const SizedBox(height: 12),
-          Text('Linking this phone…', style: t.titleLarge, textAlign: TextAlign.center),
+          const Center(child: PresenceOrb(state: OrbState.acting, size: 140)),
+          const SizedBox(height: 16),
+          Semantics(liveRegion: true, child: Text('Linking this phone…', style: t.headlineSmall, textAlign: TextAlign.center)),
           const SizedBox(height: 6),
           Text(_acct.email ?? '', style: t.bodyMedium, textAlign: TextAlign.center),
         ],
@@ -379,26 +465,21 @@ class _AccountStepState extends State<_AccountStep> {
 
     return _Page(
       button: _GoogleButton(busy: _busy, onPressed: _acct.google ? _google : null),
+      secondary: _OwnRelayButton(api: widget.api, onPaired: widget.onNext),
       children: [
-        const SizedBox(height: 40),
-        const Center(child: PresenceOrb(state: OrbState.ready, size: 170)),
-        const SizedBox(height: 8),
-        Text('Sign in', style: t.headlineMedium, textAlign: TextAlign.center),
-        const SizedBox(height: 10),
-        Text(
-          _acct.google
-              ? 'One tap with your Google account. Free while Pasiphae is in beta.'
-              : 'Sign-in isn’t available on this server right now. Try again soon.',
-          style: t.bodyLarge,
-          textAlign: TextAlign.center,
+        const SizedBox(height: 28),
+        const Align(alignment: Alignment.centerLeft, child: LogoTile(size: 56)),
+        const SizedBox(height: 28),
+        _Heading(
+          'Sign in',
+          _acct.google ? 'One tap with your Google account. Free while Pasiphae is in beta.' : 'Sign-in isn’t available on this server right now. Try again soon.',
         ),
         if (_error != null) ...[
-          const SizedBox(height: 16),
-          Text(_error!, style: t.bodyMedium?.copyWith(color: Orbit.rose), textAlign: TextAlign.center),
-          if (_acct.signedIn) Center(child: TextButton(onPressed: _link, child: const Text('Try linking again'))),
+          const SizedBox(height: 20),
+          Semantics(liveRegion: true, child: Text(_error!, style: t.bodyMedium?.copyWith(color: Orbit.rose))),
+          if (_acct.signedIn)
+            Align(alignment: Alignment.centerLeft, child: TextButton(onPressed: _link, child: const Text('Try linking again'))),
         ],
-        const SizedBox(height: 28),
-        Center(child: _OwnRelayButton(api: widget.api, onPaired: widget.onNext)),
       ],
     );
   }
@@ -411,14 +492,24 @@ class _GoogleButton extends StatelessWidget {
   final bool busy;
   final VoidCallback? onPressed;
 
+  // Google's sign-in rules: white fill, dark label, a thin edge, Google's own G.
+  static const _white = Colors.white;
+  static const _label = Color(0xFF1F1F1F);
+
   @override
   Widget build(BuildContext context) {
     return FilledButton.icon(
       onPressed: busy ? null : onPressed,
-      style: FilledButton.styleFrom(backgroundColor: Colors.white, foregroundColor: const Color(0xFF1F1F1F)),
+      style: FilledButton.styleFrom(
+        backgroundColor: _white,
+        foregroundColor: _label,
+        disabledBackgroundColor: _white,
+        disabledForegroundColor: _label.withValues(alpha: 0.38),
+        side: BorderSide(color: Orbit.hairline),
+      ),
       icon: busy
-          ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2.4, color: Color(0xFF1F1F1F)))
-          : const GoogleMark(),
+          ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2.4, color: _label))
+          : Opacity(opacity: onPressed == null ? 0.38 : 1, child: const GoogleMark()),
       label: const Text('Continue with Google'),
     );
   }
@@ -441,7 +532,7 @@ class _OwnRelayButton extends StatelessWidget {
 
     return primary
         ? FilledButton(onPressed: pair, child: const Text('Pair with a link'))
-        : TextButton(onPressed: pair, child: const Text('I run my own relay', style: TextStyle(color: Orbit.inkFaint)));
+        : TextButton(onPressed: pair, style: TextButton.styleFrom(foregroundColor: Orbit.inkSoft, minimumSize: const Size.fromHeight(44)), child: const Text('I run my own relay'));
   }
 }
 
@@ -480,13 +571,11 @@ class _PermissionsStep extends StatelessWidget {
         child: Text(eyes ? (done == rows.length ? 'Continue' : 'Continue ($done of ${rows.length})') : 'Turn on the first one to continue'),
       ),
       children: [
-        const SizedBox(height: 18),
-        Text('Give it hands', style: t.headlineMedium),
-        const SizedBox(height: 8),
-        Text('Android asks you to switch these on yourself. Each takes a tap; come back here after.', style: t.bodyLarge),
-        const SizedBox(height: 22),
+        const SizedBox(height: 28),
+        const _Heading('Give it hands', 'Android asks you to switch these on yourself. Each takes a tap. Come back here after.'),
+        const SizedBox(height: 28),
         GlassCard(
-          padding: const EdgeInsets.fromLTRB(16, 6, 12, 6),
+          padding: const EdgeInsets.fromLTRB(16, 4, 8, 4),
           child: Column(
             children: [
               for (final (ok, icon, title, why, action, onTap, required) in rows)
@@ -496,13 +585,13 @@ class _PermissionsStep extends StatelessWidget {
                   title: title,
                   subtitle: why,
                   trailing: ok
-                      ? const Text('On', style: TextStyle(color: Orbit.mint, fontWeight: FontWeight.w600))
+                      ? Text('On', style: TextStyle(color: Orbit.mint, fontWeight: FontWeight.w600))
                       : TextButton(onPressed: onTap, child: Text(action)),
                 ),
             ],
           ),
         ),
-        const SizedBox(height: 14),
+        const SizedBox(height: 16),
         Text('Switch greyed out? Settings › Apps › Pasiphae › ⋮ › Allow restricted settings, then try again.', style: t.bodySmall),
       ],
     );
@@ -527,11 +616,9 @@ class _ConnectStep extends StatelessWidget {
     return _Page(
       button: FilledButton(onPressed: onDone, child: const Text('Start using Pasiphae')),
       children: [
-        const SizedBox(height: 18),
-        Text('Choose its brain', style: t.headlineMedium),
-        const SizedBox(height: 8),
-        Text('Use the assistant built into this app, your own Claude, or both.', style: t.bodyLarge),
-        const SizedBox(height: 22),
+        const SizedBox(height: 28),
+        const _Heading('Choose its brain', 'Use the assistant built into this app, your own Claude, or both.'),
+        const SizedBox(height: 28),
         GlassCard(
           tint: assistant ? Orbit.violet : null,
           child: Column(
@@ -539,10 +626,10 @@ class _ConnectStep extends StatelessWidget {
             children: [
               Row(
                 children: [
-                  const Icon(Ic.ask, color: Orbit.violet),
-                  const SizedBox(width: 10),
+                  Icon(Ic.ask, color: Orbit.violet),
+                  const SizedBox(width: 12),
                   Expanded(child: Text('Pasiphae Assistant', style: t.titleMedium)),
-                  if (assistant) const _Chip('Ready', Orbit.mint),
+                  if (assistant) Pill('Ready', color: Orbit.mint),
                 ],
               ),
               const SizedBox(height: 8),
@@ -562,10 +649,10 @@ class _ConnectStep extends StatelessWidget {
             children: [
               Row(
                 children: [
-                  const Icon(Ic.graph, color: Orbit.inkSoft),
-                  const SizedBox(width: 10),
+                  Icon(Ic.graph, color: Orbit.inkSoft),
+                  const SizedBox(width: 12),
                   Expanded(child: Text('Your own Claude', style: t.titleMedium)),
-                  const _Chip('Optional', Orbit.inkFaint),
+                  const Pill('Optional'),
                 ],
               ),
               const SizedBox(height: 8),
@@ -573,15 +660,15 @@ class _ConnectStep extends StatelessWidget {
               const SizedBox(height: 12),
               Container(
                 padding: const EdgeInsets.fromLTRB(14, 6, 6, 6),
-                decoration: BoxDecoration(color: Orbit.glass, borderRadius: BorderRadius.circular(14), border: Border.all(color: Orbit.hairline)),
+                decoration: BoxDecoration(color: Orbit.space, borderRadius: BorderRadius.circular(Orbit.radiusSmall + 2), border: Border.all(color: Orbit.hairline)),
                 child: Row(
                   children: [
                     Expanded(
-                      child: Text(mcp, style: const TextStyle(fontFamily: Orbit.mono, fontSize: 12.5, color: Orbit.ink), maxLines: 2, overflow: TextOverflow.ellipsis),
+                      child: Text(mcp, style: TextStyle(fontFamily: Orbit.mono, fontSize: 12.5, color: Orbit.ink), maxLines: 2, overflow: TextOverflow.ellipsis),
                     ),
                     IconButton(
                       tooltip: 'Copy',
-                      icon: const Icon(Ic.copy, size: 20, color: Orbit.violet),
+                      icon: Icon(Ic.copy, size: 20, color: Orbit.ink),
                       onPressed: () {
                         Clipboard.setData(ClipboardData(text: mcp));
                         HapticFeedback.lightImpact();
@@ -604,22 +691,6 @@ class _ConnectStep extends StatelessWidget {
           ),
         ),
       ],
-    );
-  }
-}
-
-class _Chip extends StatelessWidget {
-  const _Chip(this.text, this.color);
-
-  final String text;
-  final Color color;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
-      decoration: BoxDecoration(color: color.withValues(alpha: 0.14), borderRadius: BorderRadius.circular(10)),
-      child: Text(text, style: TextStyle(color: color, fontSize: 11.5, fontWeight: FontWeight.w600)),
     );
   }
 }

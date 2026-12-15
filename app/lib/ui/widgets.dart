@@ -1,57 +1,33 @@
 import 'dart:math' as math;
-import 'dart:ui';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'icons.dart';
+import 'mark.dart';
 import 'theme.dart';
 
-/// The canvas: near-black, a faint violet bloom behind the top of the screen
-/// (the moon's light), and a sparse still starfield. Motion is saved for the moon.
+// Vellum components. See docs/BRAND.md.
+//
+// The rules every piece follows: paper surfaces separated by tone and a 1px
+// hairline (never a shadow or blur); icons bare, not in bubbles; titles in the
+// serif when Pasiphae is speaking or naming a place, sans for everything you
+// work with; sentence case; colour only where it means something.
+
+/// The page: plain vellum (night paper in dark mode).
 class OrbitBackground extends StatelessWidget {
   const OrbitBackground({super.key, required this.child});
 
   final Widget child;
 
   @override
-  Widget build(BuildContext context) {
-    return DecoratedBox(
-      decoration: const BoxDecoration(
-        color: Orbit.space,
-        gradient: RadialGradient(
-          center: Alignment(0, -1.05),
-          radius: 0.95,
-          colors: [Color(0x332D2160), Color(0x00000000)],
-        ),
-      ),
-      child: CustomPaint(painter: _Stars(), child: child),
-    );
-  }
+  Widget build(BuildContext context) => ColoredBox(color: Orbit.space, child: child);
 }
 
-class _Stars extends CustomPainter {
-  static final _stars = () {
-    final rnd = math.Random(7); // same sky every time
-    return List.generate(70, (_) => (rnd.nextDouble(), rnd.nextDouble(), rnd.nextDouble()));
-  }();
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final p = Paint();
-    for (final (x, y, s) in _stars) {
-      final big = s > 0.95;
-      p.color = Colors.white.withValues(alpha: big ? 0.45 : 0.05 + s * 0.14);
-      canvas.drawCircle(Offset(x * size.width, y * size.height * 0.7), big ? 1.2 : 0.4 + s * 0.6, p);
-    }
-  }
-
-  @override
-  bool shouldRepaint(_Stars oldDelegate) => false;
-}
-
-/// Frosted glass: heavy blur, a whisper of white, a hairline edge lit from the top.
+/// A group of rows on a sheet of paper: lighter than the page, hairline edge.
+/// [tint] washes it with a signal colour, for a card that is about that signal.
 class GlassCard extends StatelessWidget {
-  const GlassCard({super.key, required this.child, this.padding = const EdgeInsets.all(20), this.tint, this.onTap, this.radius = Orbit.radius});
+  const GlassCard({super.key, required this.child, this.padding = const EdgeInsets.all(18), this.tint, this.onTap, this.radius = Orbit.radius});
 
   final Widget child;
   final EdgeInsetsGeometry padding;
@@ -61,91 +37,50 @@ class GlassCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final border = BorderRadius.circular(radius);
-    final c = tint ?? Colors.white;
-    return ClipRRect(
-      borderRadius: border,
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
-        child: Material(
-          color: Colors.transparent,
-          child: Ink(
-            decoration: BoxDecoration(
-              borderRadius: border,
-              border: Border.all(color: tint?.withValues(alpha: 0.30) ?? Orbit.hairline),
-              gradient: LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: [c.withValues(alpha: tint == null ? 0.075 : 0.13), c.withValues(alpha: tint == null ? 0.035 : 0.05)],
-              ),
-            ),
-            child: InkWell(
-              borderRadius: border,
-              onTap: onTap,
-              child: Padding(padding: padding, child: child),
-            ),
-          ),
-        ),
-      ),
+    final t = tint;
+    final fill = t == null ? Orbit.spaceHigh : Color.alphaBlend(t.withValues(alpha: Orbit.dark ? 0.12 : 0.07), Orbit.spaceHigh);
+    return Material(
+      color: fill,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(radius), side: BorderSide(color: t?.withValues(alpha: 0.35) ?? Orbit.hairline)),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(onTap: onTap, child: Padding(padding: padding, child: child)),
     );
   }
 }
 
-/// A dark card lit from inside by a soft blob of color: for the things you can start.
+/// A linen card washed flat with a colour: for the things you can start.
 class GlowCard extends StatelessWidget {
-  const GlowCard({super.key, required this.child, this.color = Orbit.violet, this.onTap, this.height, this.width, this.blobAlignment = const Alignment(0.2, 0.7)});
+  const GlowCard({super.key, required this.child, this.color, this.onTap, this.height, this.width, this.blobAlignment = const Alignment(0.2, 0.7)});
 
   final Widget child;
-  final Color color;
+  final Color? color;
   final VoidCallback? onTap;
   final double? height;
   final double? width;
+
+  /// Kept for callers; the wash is flat.
   final Alignment blobAlignment;
 
   @override
   Widget build(BuildContext context) {
-    final border = BorderRadius.circular(Orbit.radius);
+    final c = color ?? Orbit.violet;
     return SizedBox(
       height: height,
       width: width,
-      child: ClipRRect(
-        borderRadius: border,
-        child: Material(
-          color: Orbit.spaceHigh,
-          child: InkWell(
-            onTap: onTap,
-            child: Stack(
-              children: [
-                Positioned.fill(
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      gradient: RadialGradient(
-                        center: blobAlignment,
-                        radius: 0.85,
-                        colors: [color.withValues(alpha: 0.55), color.withValues(alpha: 0.12), Colors.transparent],
-                        stops: const [0.0, 0.45, 1.0],
-                      ),
-                    ),
-                  ),
-                ),
-                Positioned.fill(
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(borderRadius: border, border: Border.all(color: Orbit.hairline)),
-                  ),
-                ),
-                Padding(padding: const EdgeInsets.all(18), child: child),
-              ],
-            ),
-          ),
-        ),
+      child: Material(
+        color: Color.alphaBlend(c.withValues(alpha: Orbit.dark ? 0.14 : 0.08), Orbit.nebula),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(Orbit.radius), side: BorderSide(color: c.withValues(alpha: 0.22))),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(onTap: onTap, child: Padding(padding: const EdgeInsets.all(16), child: child)),
       ),
     );
   }
 }
 
-/// The light "dashboard" panel: white paper on the black canvas.
+/// The inverse panel: carbon on vellum (vellum on night), for the one thing on a
+/// screen that matters most.
 class PaperCard extends StatelessWidget {
-  const PaperCard({super.key, required this.child, this.padding = const EdgeInsets.all(22), this.onTap});
+  const PaperCard({super.key, required this.child, this.padding = const EdgeInsets.all(20), this.onTap});
 
   final Widget child;
   final EdgeInsetsGeometry padding;
@@ -153,7 +88,7 @@ class PaperCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final border = BorderRadius.circular(32);
+    final border = BorderRadius.circular(Orbit.radius + 4);
     return Material(
       color: Orbit.paper,
       borderRadius: border,
@@ -162,14 +97,14 @@ class PaperCard extends StatelessWidget {
         onTap: onTap,
         child: Padding(
           padding: padding,
-          child: DefaultTextStyle.merge(style: const TextStyle(color: Orbit.paperInk), child: child),
+          child: DefaultTextStyle.merge(style: TextStyle(color: Orbit.paperInk), child: child),
         ),
       ),
     );
   }
 }
 
-/// Label above a group: "Now", "Setup". Quiet, sentence case.
+/// The small header above a group of rows: quiet, sentence case.
 class SectionLabel extends StatelessWidget {
   const SectionLabel(this.text, {super.key, this.trailing});
 
@@ -179,10 +114,15 @@ class SectionLabel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(4, 28, 4, 12),
+      padding: const EdgeInsets.fromLTRB(4, 26, 4, 10),
       child: Row(
         children: [
-          Expanded(child: Text(text, style: const TextStyle(fontSize: 17, color: Orbit.ink, fontWeight: FontWeight.w500, letterSpacing: -0.3))),
+          Expanded(
+            child: Semantics(
+              header: true,
+              child: Text(text, style: TextStyle(fontSize: 14, color: Orbit.inkSoft, fontWeight: FontWeight.w500)),
+            ),
+          ),
           ?trailing,
         ],
       ),
@@ -190,7 +130,7 @@ class SectionLabel extends StatelessWidget {
   }
 }
 
-/// Screen title in the same voice everywhere.
+/// A page's own heading, in the serif: Pasiphae naming the place you're in.
 class ScreenTitle extends StatelessWidget {
   const ScreenTitle(this.title, {super.key, this.subtitle, this.trailing, this.leading});
 
@@ -203,7 +143,7 @@ class ScreenTitle extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = Theme.of(context).textTheme;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(4, 12, 4, 4),
+      padding: const EdgeInsets.fromLTRB(4, 8, 4, 6),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.end,
         children: [
@@ -212,9 +152,9 @@ class ScreenTitle extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(title, style: t.headlineMedium),
+                Semantics(header: true, child: Text(title, style: t.headlineMedium)),
                 if (subtitle != null) ...[
-                  const SizedBox(height: 6),
+                  const SizedBox(height: 8),
                   Text(subtitle!, style: t.bodyMedium),
                 ],
               ],
@@ -227,21 +167,23 @@ class ScreenTitle extends StatelessWidget {
   }
 }
 
-/// A round glass button: back, close, settings.
+/// A bare icon button (top bars, rows). [filled]: a solid ink circle, for the one
+/// action that matters.
 class IconCircle extends StatelessWidget {
-  const IconCircle({super.key, required this.icon, this.onTap, this.size = 44, this.tooltip, this.filled = false});
+  const IconCircle({super.key, required this.icon, this.onTap, this.size = 44, this.tooltip, this.filled = false, this.color});
 
   final IconData icon;
   final VoidCallback? onTap;
   final double size;
   final String? tooltip;
   final bool filled;
+  final Color? color;
 
   @override
   Widget build(BuildContext context) {
     final button = Material(
-      color: filled ? Orbit.ink : Orbit.glass,
-      shape: const CircleBorder(side: BorderSide(color: Orbit.hairline)),
+      color: filled ? Orbit.ink : Colors.transparent,
+      shape: const CircleBorder(),
       child: InkWell(
         customBorder: const CircleBorder(),
         onTap: onTap == null
@@ -250,14 +192,14 @@ class IconCircle extends StatelessWidget {
                 HapticFeedback.selectionClick();
                 onTap!();
               },
-        child: SizedBox(width: size, height: size, child: Icon(icon, size: size * 0.46, color: filled ? Orbit.space : Orbit.ink)),
+        child: SizedBox(width: size, height: size, child: Icon(icon, size: math.min(24, size * 0.52), color: filled ? Orbit.space : (color ?? Orbit.ink))),
       ),
     );
     return tooltip == null ? button : Tooltip(message: tooltip!, child: button);
   }
 }
 
-/// Small rounded tag: "@designer", "Free beta", "Online".
+/// A small tag: "Free beta", "Linked". A dot of colour, then the word.
 class Pill extends StatelessWidget {
   const Pill(this.text, {super.key, this.color, this.icon, this.solid = false});
 
@@ -270,29 +212,34 @@ class Pill extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = color ?? Orbit.inkSoft;
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
       decoration: BoxDecoration(
-        color: solid ? c : c.withValues(alpha: 0.10),
-        borderRadius: BorderRadius.circular(20),
-        border: solid ? null : Border.all(color: c.withValues(alpha: 0.22)),
+        color: solid ? c : Orbit.glass,
+        borderRadius: BorderRadius.circular(8),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (icon != null) ...[Icon(icon, size: 14, color: solid ? Orbit.space : c), const SizedBox(width: 6)],
-          Text(text, style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500, color: solid ? Orbit.space : c)),
+          if (icon != null)
+            Icon(icon, size: 14, color: solid ? Orbit.space : c)
+          else if (!solid)
+            Container(width: 6, height: 6, decoration: BoxDecoration(color: c, shape: BoxShape.circle)),
+          const SizedBox(width: 6),
+          Text(text, style: TextStyle(fontSize: 13, fontWeight: FontWeight.w500, color: solid ? Orbit.space : Orbit.ink)),
         ],
       ),
     );
   }
 }
 
-/// "521 / Followers": a big thin number over a quiet label.
+/// A figure over its label: the figure in the serif.
 class Stat extends StatelessWidget {
   const Stat(this.value, this.label, {super.key, this.dark = true});
 
   final String value;
   final String label;
+
+  /// On the page (true) or on an inverse [PaperCard] (false).
   final bool dark;
 
   @override
@@ -300,7 +247,7 @@ class Stat extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(value, style: TextStyle(fontSize: 26, fontWeight: FontWeight.w400, letterSpacing: -0.8, color: dark ? Orbit.ink : Orbit.paperInk)),
+        Text(value, style: TextStyle(fontFamily: Orbit.serif, fontSize: 28, letterSpacing: -0.6, color: dark ? Orbit.ink : Orbit.paperInk)),
         const SizedBox(height: 2),
         Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 13, color: dark ? Orbit.inkFaint : Orbit.paperSoft)),
       ],
@@ -308,7 +255,8 @@ class Stat extends StatelessWidget {
   }
 }
 
-/// A row inside a card: icon, title, subtitle, trailing.
+/// A row in a group: bare icon, title, subtitle, trailing. Rows in one card are
+/// separated by the card's padding, not lines.
 class OrbitRow extends StatelessWidget {
   const OrbitRow({super.key, this.icon, this.iconColor, required this.title, this.subtitle, this.trailing, this.onTap, this.dense = false});
 
@@ -323,39 +271,107 @@ class OrbitRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = Theme.of(context).textTheme;
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(Orbit.radiusSmall),
-      child: Padding(
-        padding: EdgeInsets.symmetric(vertical: dense ? 9 : 13, horizontal: 2),
-        child: Row(
-          children: [
-            if (icon != null) ...[
-              Container(
-                width: 40,
-                height: 40,
-                decoration: BoxDecoration(
-                  color: (iconColor ?? Orbit.ink).withValues(alpha: 0.08),
-                  shape: BoxShape.circle,
-                  border: Border.all(color: Orbit.hairline),
-                ),
-                child: Icon(icon, size: 19, color: iconColor ?? Orbit.ink),
-              ),
-              const SizedBox(width: 14),
-            ],
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(title, style: t.titleMedium?.copyWith(fontSize: dense ? 14.5 : 15.5)),
-                  if (subtitle != null && subtitle!.isNotEmpty) ...[
-                    const SizedBox(height: 2),
-                    Text(subtitle!, style: t.bodySmall?.copyWith(color: Orbit.inkSoft, fontSize: 13), maxLines: 3, overflow: TextOverflow.ellipsis),
-                  ],
+    final row = Padding(
+      padding: EdgeInsets.symmetric(vertical: dense ? 9 : 12, horizontal: 2),
+      child: Row(
+        crossAxisAlignment: subtitle != null && subtitle!.isNotEmpty ? CrossAxisAlignment.start : CrossAxisAlignment.center,
+        children: [
+          if (icon != null) ...[
+            Padding(
+              padding: EdgeInsets.only(top: subtitle != null && subtitle!.isNotEmpty ? 1 : 0),
+              child: Icon(icon, size: 22, color: iconColor ?? Orbit.inkSoft),
+            ),
+            const SizedBox(width: 14),
+          ],
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(title, style: t.titleMedium?.copyWith(fontSize: dense ? 15 : 16, fontWeight: FontWeight.w400)),
+                if (subtitle != null && subtitle!.isNotEmpty) ...[
+                  const SizedBox(height: 3),
+                  Text(subtitle!, style: t.bodySmall?.copyWith(color: Orbit.inkSoft, fontSize: 13.5), maxLines: 3, overflow: TextOverflow.ellipsis),
                 ],
+              ],
+            ),
+          ),
+          if (trailing != null) ...[const SizedBox(width: 10), trailing!] else if (onTap != null) ...[const SizedBox(width: 10), Icon(Ic.chevron, size: 18, color: Orbit.inkFaint)],
+        ],
+      ),
+    );
+    if (onTap == null) return row;
+    return InkWell(onTap: onTap, borderRadius: BorderRadius.circular(Orbit.radiusSmall), child: row);
+  }
+}
+
+/// The bar at the top of every page: a leading button, a centred title (or any
+/// widget), trailing actions. No fill: it sits on the page.
+class TopBar extends StatelessWidget {
+  const TopBar({super.key, this.leading, this.title, this.center, this.trailing = const []});
+
+  final Widget? leading;
+  final String? title;
+  final Widget? center;
+  final List<Widget> trailing;
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      height: 56,
+      child: Row(
+        children: [
+          SizedBox(width: 52, child: Align(alignment: Alignment.centerLeft, child: leading)),
+          Expanded(
+            child: Center(
+              child: center ??
+                  (title == null
+                      ? null
+                      : Semantics(
+                          header: true,
+                          child: Text(title!, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 17, fontWeight: FontWeight.w500, color: Orbit.ink, letterSpacing: -0.2)),
+                        )),
+            ),
+          ),
+          SizedBox(
+            width: math.max(52, 44.0 * trailing.length + 8),
+            child: Row(mainAxisAlignment: MainAxisAlignment.end, children: trailing),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// A full page pushed over the app (settings, details): back arrow, centred
+/// title, a scrolling column of content with the standard margins.
+class SubPage extends StatelessWidget {
+  const SubPage({super.key, required this.title, required this.children, this.trailing = const []});
+
+  final String title;
+  final List<Widget> children;
+  final List<Widget> trailing;
+
+  static Future<T?> push<T>(BuildContext context, Widget page) =>
+      Navigator.of(context).push<T>(MaterialPageRoute(builder: (_) => page));
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: Orbit.space,
+      body: SafeArea(
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+              child: TopBar(
+                leading: IconCircle(icon: Ic.back, tooltip: 'Back', onTap: () => Navigator.of(context).maybePop()),
+                title: title,
+                trailing: trailing,
               ),
             ),
-            if (trailing != null) ...[const SizedBox(width: 10), trailing!],
+            Expanded(
+              child: ListView(padding: const EdgeInsets.fromLTRB(20, 4, 20, 40), children: children),
+            ),
           ],
         ),
       ),
@@ -363,172 +379,85 @@ class OrbitRow extends StatelessWidget {
   }
 }
 
-/// Floating frosted bar, icons only. Every icon is the same thin weight; the
-/// selected one turns white with a small dot under it. The assistant's slot
-/// sits in a gentle bump in the outline instead of looking like another control.
-class OrbitNav extends StatelessWidget {
-  const OrbitNav({super.key, required this.index, required this.onSelect, required this.items, this.glow});
+/// Two-to-four choices side by side (Appearance, voice speed): one is selected.
+class Segmented<T> extends StatelessWidget {
+  const Segmented({super.key, required this.value, required this.options, required this.onChanged});
 
-  final int index;
-  final ValueChanged<int> onSelect;
-
-  /// icon, selected icon (unused: selection is shown by color and a dot), label, badge count
-  final List<(IconData, IconData, String, int)> items;
-
-  /// Index of the item that sits in the bump (the assistant).
-  final int? glow;
-
-  static const _barH = 64.0;
-  static const _bump = 11.0;
+  final T value;
+  final List<(T, String, IconData?)> options;
+  final ValueChanged<T> onChanged;
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(24, 0, 24, 12),
-      child: SizedBox(
-        height: _barH + _bump,
-        child: LayoutBuilder(
-          builder: (context, box) {
-            final w = box.maxWidth;
-            final shape = _NavShape(center: glow == null ? null : (glow! + 0.5) / items.length * w, bump: _bump, barH: _barH);
-            return Stack(
-              children: [
-                Positioned.fill(
-                  child: ClipPath(
-                    clipper: shape,
-                    child: BackdropFilter(
-                      filter: ImageFilter.blur(sigmaX: 28, sigmaY: 28),
-                      child: const ColoredBox(color: Color(0xB8191920)),
+    return Container(
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(color: Orbit.glass, borderRadius: BorderRadius.circular(12)),
+      child: Row(
+        children: [
+          for (final (v, label, icon) in options)
+            Expanded(
+              child: Semantics(
+                selected: v == value,
+                button: true,
+                child: GestureDetector(
+                  onTap: () {
+                    HapticFeedback.selectionClick();
+                    onChanged(v);
+                  },
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 180),
+                    height: 44,
+                    decoration: BoxDecoration(
+                      color: v == value ? Orbit.spaceHigh : Colors.transparent,
+                      borderRadius: BorderRadius.circular(9),
+                      border: v == value ? Border.all(color: Orbit.hairline) : null,
+                    ),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        if (icon != null) ...[Icon(icon, size: 16, color: v == value ? Orbit.ink : Orbit.inkSoft), const SizedBox(width: 6)],
+                        Text(label, style: TextStyle(fontSize: 14, fontWeight: FontWeight.w500, color: v == value ? Orbit.ink : Orbit.inkSoft)),
+                      ],
                     ),
                   ),
                 ),
-                Positioned.fill(child: IgnorePointer(child: CustomPaint(painter: _NavRim(shape)))),
-                Row(
-                  children: [
-                    for (final (i, (icon, _, label, badge)) in items.indexed)
-                      Expanded(
-                        child: Semantics(
-                          selected: i == index,
-                          button: true,
-                          label: label,
-                          child: InkResponse(
-                            radius: 30,
-                            onTap: () {
-                              HapticFeedback.selectionClick();
-                              onSelect(i);
-                            },
-                            child: Padding(
-                              // The bumped item rides a little higher, into its bump.
-                              padding: EdgeInsets.only(top: i == glow ? 0 : _bump),
-                              child: Column(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                children: [
-                                  Badge(
-                                    isLabelVisible: badge > 0,
-                                    backgroundColor: Orbit.amber,
-                                    textColor: Orbit.space,
-                                    label: Text('$badge'),
-                                    child: AnimatedSwitcher(
-                                      duration: const Duration(milliseconds: 180),
-                                      child: Icon(
-                                        icon,
-                                        key: ValueKey(i == index),
-                                        size: 24,
-                                        color: i == index ? Orbit.ink : Orbit.inkFaint,
-                                      ),
-                                    ),
-                                  ),
-                                  const SizedBox(height: 6),
-                                  AnimatedContainer(
-                                    duration: const Duration(milliseconds: 220),
-                                    curve: Curves.easeOutCubic,
-                                    width: i == index ? 4 : 0,
-                                    height: 4,
-                                    decoration: BoxDecoration(
-                                      color: i == glow ? Orbit.violet : Orbit.ink,
-                                      shape: BoxShape.circle,
-                                      boxShadow: i == index && i == glow ? [BoxShadow(color: Orbit.violet.withValues(alpha: 0.8), blurRadius: 6)] : null,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
-              ],
-            );
-          },
-        ),
+              ),
+            ),
+        ],
       ),
     );
   }
 }
 
-/// Pill outline with a soft hump rising over [center].
-class _NavShape extends CustomClipper<Path> {
-  const _NavShape({required this.center, required this.bump, required this.barH});
+/// A short, plain empty state: a still crescent, a serif line, a sentence.
+class EmptyNote extends StatelessWidget {
+  const EmptyNote({super.key, required this.title, required this.body, this.action, this.onAction});
 
-  final double? center;
-  final double bump;
-  final double barH;
-
-  Path path(Size size) {
-    final w = size.width;
-    final r = barH / 2;
-    final top = bump;
-    final p = Path()..moveTo(r, top);
-    final cx = center;
-    if (cx != null) {
-      const hw = 30.0; // half-width of the crest
-      const shoulder = 22.0; // how far the slope reaches
-      p
-        ..lineTo(cx - hw - shoulder, top)
-        ..cubicTo(cx - hw, top, cx - hw * 0.6, 0, cx, 0)
-        ..cubicTo(cx + hw * 0.6, 0, cx + hw, top, cx + hw + shoulder, top);
-    }
-    p
-      ..lineTo(w - r, top)
-      ..arcToPoint(Offset(w - r, top + barH), radius: Radius.circular(r))
-      ..lineTo(r, top + barH)
-      ..arcToPoint(Offset(r, top), radius: Radius.circular(r))
-      ..close();
-    return p;
-  }
+  final String title;
+  final String body;
+  final String? action;
+  final VoidCallback? onAction;
 
   @override
-  Path getClip(Size size) => path(size);
-
-  @override
-  bool shouldReclip(_NavShape oldClipper) => oldClipper.center != center;
-}
-
-/// Hairline edge, a little brighter along the top where light would catch it.
-class _NavRim extends CustomPainter {
-  const _NavRim(this.shape);
-
-  final _NavShape shape;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final path = shape.path(size);
-    canvas.drawPath(
-      path,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1
-        ..shader = const LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [Color(0x3DFFFFFF), Color(0x0FFFFFFF)],
-        ).createShader(Offset.zero & size),
+  Widget build(BuildContext context) {
+    final t = Theme.of(context).textTheme;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 40, horizontal: 12),
+      child: Column(
+        children: [
+          Crescent(size: 40, color: Orbit.inkFaint),
+          const SizedBox(height: 16),
+          Text(title, style: t.headlineSmall, textAlign: TextAlign.center),
+          const SizedBox(height: 8),
+          Text(body, style: t.bodyMedium, textAlign: TextAlign.center),
+          if (action != null) ...[
+            const SizedBox(height: 20),
+            OutlinedButton(onPressed: onAction, style: OutlinedButton.styleFrom(minimumSize: const Size(0, 44)), child: Text(action!)),
+          ],
+        ],
+      ),
     );
   }
-
-  @override
-  bool shouldRepaint(_NavRim oldDelegate) => oldDelegate.shape.center != shape.center;
 }
 
 /// Short relative time: "now", "12s", "4m", "2h", "3d".
@@ -541,7 +470,7 @@ String ago(DateTime t, [DateTime? now]) {
   return '${d.inDays}d';
 }
 
-/// Google's four-color "G", drawn (icon sets don't ship brand marks).
+/// Google's four-colour "G", drawn (icon sets don't ship brand marks).
 class GoogleMark extends StatelessWidget {
   const GoogleMark({super.key, this.size = 20});
 
@@ -563,10 +492,10 @@ class _GooglePainter extends CustomPainter {
       ..strokeWidth = w;
     double rad(double d) => d * math.pi / 180;
     void arc(Color color, double from, double to) => canvas.drawArc(rect, rad(from), rad(to - from), false, p..color = color);
-    arc(const Color(0xFFEA4335), -150, -42); // red, top
-    arc(const Color(0xFFFBBC05), 150, 210); // yellow, left
-    arc(const Color(0xFF34A853), 45, 150); // green, bottom
-    arc(const Color(0xFF4285F4), 0, 45); // blue, right
+    arc(const Color(0xFFEA4335), -150, -42);
+    arc(const Color(0xFFFBBC05), 150, 210);
+    arc(const Color(0xFF34A853), 45, 150);
+    arc(const Color(0xFF4285F4), 0, 45);
     canvas.drawRect(Rect.fromLTWH(c.dx, c.dy - w / 2, r + w / 2, w), Paint()..color = const Color(0xFF4285F4));
   }
 
@@ -574,25 +503,12 @@ class _GooglePainter extends CustomPainter {
   bool shouldRepaint(_GooglePainter oldDelegate) => false;
 }
 
-/// Pasiphae's mark (made with Higgsfield, Nano Banana Pro): the crescent in its orbit.
+/// Pasiphae's mark as a tile: the brushed crescent on woad (brand colours, both themes).
 class LogoMark extends StatelessWidget {
   const LogoMark({super.key, this.size = 32});
 
   final double size;
 
   @override
-  Widget build(BuildContext context) {
-    return Container(
-      width: size,
-      height: size,
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(size * 0.28),
-        boxShadow: [BoxShadow(color: Orbit.violet.withValues(alpha: 0.35), blurRadius: size * 0.5, spreadRadius: -size * 0.2)],
-      ),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(size * 0.28),
-        child: Image.asset('assets/brand/icon.png', fit: BoxFit.cover, filterQuality: FilterQuality.medium),
-      ),
-    );
-  }
+  Widget build(BuildContext context) => LogoTile(size: size);
 }

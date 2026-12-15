@@ -37,7 +37,7 @@ class _BrokenPiece extends StatelessWidget {
         child: Text(
           kReleaseMode ? 'Something on this screen didn’t load. Go back and try again.' : message,
           textAlign: TextAlign.center,
-          style: const TextStyle(color: Color(0xB3FFFFFF), fontSize: 14, decoration: TextDecoration.none),
+          style: TextStyle(color: Orbit.inkSoft, fontSize: 14, decoration: TextDecoration.none),
         ),
       ),
     );

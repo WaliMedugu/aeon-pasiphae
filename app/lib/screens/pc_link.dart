@@ -119,7 +119,7 @@ class _PcLinkScreenState extends State<PcLinkScreen> {
                       child: Padding(
                         padding: const EdgeInsets.symmetric(vertical: 18),
                         child: Center(
-                          child: Text(code, style: const TextStyle(fontSize: 64, fontWeight: FontWeight.w500, color: Orbit.ink, letterSpacing: 6)),
+                          child: Text(code, style: TextStyle(fontSize: 64, fontWeight: FontWeight.w500, color: Orbit.ink, letterSpacing: 6)),
                         ),
                       ),
                     ),
@@ -152,7 +152,7 @@ class _PcLinkScreenState extends State<PcLinkScreen> {
                   ],
                   if (!_done) ...[
                     const SizedBox(height: 18),
-                    Center(child: TextButton(onPressed: () => Navigator.of(context).maybePop(), child: const Text('Not now', style: TextStyle(color: Orbit.inkSoft)))),
+                    Center(child: TextButton(onPressed: () => Navigator.of(context).maybePop(), child: Text('Not now', style: TextStyle(color: Orbit.inkSoft)))),
                   ],
                 ],
               ),

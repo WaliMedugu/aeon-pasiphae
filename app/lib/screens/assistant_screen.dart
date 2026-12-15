@@ -8,6 +8,7 @@ import 'package:audioplayers/audioplayers.dart';
 import '../account.dart';
 import '../core_api.dart';
 import '../ui/composer.dart';
+import '../ui/mark.dart';
 import '../ui/orb.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
@@ -125,6 +126,8 @@ class AssistantSession extends ChangeNotifier {
     final msg = text.trim();
     if (msg.isEmpty || running) return;
     chat.add(ChatTurn('user', msg));
+    api.clearHalt().ignore(); // a Stop before this no longer applies
+    _runId = null;
     step = 'Thinking…';
     steps = 0;
     log.clear();
@@ -176,7 +179,17 @@ class AssistantSession extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Closed the island: the answer stops being said (and isn't started if it
+  /// was still on its way). The voice belongs to the island while it's up.
+  bool _hushed = false;
+
+  void hush() {
+    _hushed = true;
+    _player.stop().ignore();
+  }
+
   Future<void> _say(String text, [String? speech]) async {
+    _hushed = false;
     // Never talk over a call; on silent, only speak into headphones.
     try {
       final a = await api.audioState();
@@ -202,10 +215,19 @@ class AssistantSession extends ChangeNotifier {
         audioFocus: AndroidAudioFocus.gainTransientMayDuck,
       ),
     ));
+    if (_hushed) return;
     try {
+      // The voice is made at up to 1.2× (faster than that sounds rushed when made);
+      // past it, playback speeds up the rest of the way.
+      final rate = Account.instance.speechRate;
+      await _player.setPlaybackRate(rate > 1.2 ? rate / 1.2 : 1.0);
       await _player.play(source);
+      if (_hushed) {
+        await _player.stop();
+        return;
+      }
       await _player.onPlayerComplete.first.timeout(const Duration(seconds: 60));
-      onSpokenDone?.call();
+      if (!_hushed) onSpokenDone?.call();
     } catch (_) {}
   }
 
@@ -221,10 +243,14 @@ class AssistantSession extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Closing the connection stops the run on the server too.
+  /// Stop, from the chat or the island: everything halts at once. The phone
+  /// first (in-flight taps and typing are cancelled), then the voice, then the
+  /// run on the server (by id, or whatever is running if the id hasn't arrived).
   void stop() {
-    final id = _runId;
-    if (id != null) Account.instance.stopRun(id);
+    api.halt().ignore();
+    hush();
+    Account.instance.stopRun(_runId).ignore();
+    _runId = null;
     _run?.cancel();
     _remotePoll?.cancel();
     _remoteId = null;
@@ -257,10 +283,10 @@ class _AssistantScreenState extends State<AssistantScreen> {
   AssistantSession get _s => AssistantSession.instance;
 
   static const _suggestions = [
-    'What’s on my screen?',
-    'Summarize my unread notifications',
-    'Open YouTube and search for lo-fi music',
-    'Turn on Do Not Disturb',
+    (Ic.eye, 'What’s on my screen?'),
+    (Ic.bell, 'Summarize my notifications'),
+    (Ic.chat, 'Reply to my last message'),
+    (Ic.moon, 'Turn on Do Not Disturb'),
   ];
 
   @override
@@ -308,37 +334,30 @@ class _AssistantScreenState extends State<AssistantScreen> {
     final blocker = _blocker(acct);
     final chat = _s.chat;
     final running = _s.running;
+    final empty = chat.isEmpty && !running;
     return Column(
       children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(20, 8, 12, 0),
-          child: ScreenTitle(
-            'Ask',
-            subtitle: _s.quota ?? 'Pasiphae uses your phone for you',
-            trailing: chat.isEmpty || running
-                ? null
-                : IconButton(tooltip: 'Clear chat', onPressed: _s.clear, icon: const Icon(Ic.broom, color: Orbit.inkFaint)),
-          ),
-        ),
         Expanded(
           child: blocker ??
-              (chat.isEmpty && !running
-                  ? _Empty(onPick: _send, suggestions: _suggestions)
+              (empty
+                  ? _Greeting(name: acct.name, quota: _s.quota)
                   : ListView(
                       controller: _scroll,
-                      padding: const EdgeInsets.fromLTRB(20, 16, 20, 12),
+                      padding: const EdgeInsets.fromLTRB(20, 8, 20, 16),
                       children: [
-                        for (final m in chat) _Bubble(turn: m),
+                        for (final (i, m) in chat.indexed) _Bubble(turn: m, last: i == chat.length - 1 && !running),
                         if (running) _Working(step: _s.step ?? 'Thinking…', steps: _s.steps),
                       ],
                     )),
         ),
-        if (blocker == null)
+        if (blocker == null) ...[
+          if (empty) _Suggestions(items: _suggestions, onPick: _send),
           Padding(
-            padding: EdgeInsets.fromLTRB(16, 4, 16, widget.bottomSpace + 8),
+            padding: EdgeInsets.fromLTRB(12, 6, 12, 10 + MediaQuery.paddingOf(context).bottom),
             child: Composer(
               controller: _input,
               running: running,
+              runningHint: _s.step,
               onSend: (t, spoken) => _send(t, spoken),
               onStop: () {
                 HapticFeedback.mediumImpact();
@@ -346,6 +365,12 @@ class _AssistantScreenState extends State<AssistantScreen> {
               },
             ),
           ),
+          if (_s.quota != null && !empty)
+            Padding(
+              padding: EdgeInsets.only(bottom: 6 + MediaQuery.paddingOf(context).bottom),
+              child: Text(_s.quota!, style: TextStyle(fontSize: 12, color: Orbit.inkFaint)),
+            ),
+        ],
       ],
     );
   }
@@ -388,75 +413,36 @@ class _AssistantScreenState extends State<AssistantScreen> {
   }
 }
 
-class _Empty extends StatelessWidget {
-  const _Empty({required this.onPick, required this.suggestions});
+/// The empty chat: the mark, and Pasiphae greeting you in its own voice.
+class _Greeting extends StatelessWidget {
+  const _Greeting({this.name, this.quota});
 
-  final ValueChanged<String> onPick;
-  final List<String> suggestions;
+  final String? name;
+  final String? quota;
 
   @override
   Widget build(BuildContext context) {
     final t = Theme.of(context).textTheme;
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(20, 24, 20, 12),
-      children: [
-        const Center(child: PresenceOrb(state: OrbState.ready, size: 150)),
-        const SizedBox(height: 4),
-        Text('What should I do?', style: t.titleLarge, textAlign: TextAlign.center),
-        const SizedBox(height: 6),
-        Text('I can read, tap, type and scroll in your apps. Anything that sends waits for your OK.', style: t.bodyMedium, textAlign: TextAlign.center),
-        const SizedBox(height: 22),
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          alignment: WrapAlignment.center,
-          children: [
-            for (final s in suggestions)
-              ActionChip(
-                label: Text(s),
-                onPressed: () => onPick(s),
-                backgroundColor: Orbit.glass,
-                side: const BorderSide(color: Orbit.hairline),
-                labelStyle: const TextStyle(color: Orbit.ink, fontSize: 13),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-              ),
-          ],
-        ),
-      ],
-    );
-  }
-}
-
-class _Bubble extends StatelessWidget {
-  const _Bubble({required this.turn});
-
-  final ChatTurn turn;
-
-  @override
-  Widget build(BuildContext context) {
-    final mine = turn.role == 'user';
-    final error = turn.role == 'error';
-    final color = mine ? Orbit.violet : (error ? Orbit.rose : Colors.white);
-    return Align(
-      alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
-      child: ConstrainedBox(
-        constraints: BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width * 0.8),
-        child: Container(
-          margin: const EdgeInsets.only(bottom: 10),
-          padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
-          decoration: BoxDecoration(
-            color: color.withValues(alpha: mine ? 0.22 : (error ? 0.10 : 0.06)),
-            border: Border.all(color: color.withValues(alpha: mine ? 0.35 : 0.14)),
-            borderRadius: BorderRadius.only(
-              topLeft: const Radius.circular(20),
-              topRight: const Radius.circular(20),
-              bottomLeft: Radius.circular(mine ? 20 : 6),
-              bottomRight: Radius.circular(mine ? 6 : 20),
+    return LayoutBuilder(
+      builder: (context, box) => SingleChildScrollView(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(minHeight: box.maxHeight),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 28),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                const Crescent(size: 44),
+                const SizedBox(height: 18),
+                Text(greeting(DateTime.now(), name), style: t.displaySmall?.copyWith(fontSize: 34, height: 1.12), textAlign: TextAlign.center),
+                const SizedBox(height: 12),
+                Text('Tell me what to do on your phone. Anything that sends waits for your OK.', style: t.bodyLarge, textAlign: TextAlign.center),
+                if (quota != null) ...[
+                  const SizedBox(height: 14),
+                  Text(quota!, style: TextStyle(fontSize: 13, color: Orbit.inkFaint)),
+                ],
+              ],
             ),
-          ),
-          child: SelectableText(
-            turn.text,
-            style: TextStyle(color: error ? Orbit.rose : Orbit.ink, fontSize: 15, height: 1.4),
           ),
         ),
       ),
@@ -464,7 +450,129 @@ class _Bubble extends StatelessWidget {
   }
 }
 
-/// The live line while it works: the current step, and how many so far.
+/// How Pasiphae greets you on an empty chat. [name] is your Google display name, if any.
+String greeting(DateTime now, String? name) {
+  // TODO(human): Pasiphae's greeting, in its voice (see docs/BRAND.md › Voice).
+  final first = (name ?? '').trim().split(' ').first;
+  return first.isEmpty ? 'What can I do for you?' : 'What can I do for you, $first?';
+}
+
+/// Starting points above the composer on an empty chat: one row, scrolls sideways.
+class _Suggestions extends StatelessWidget {
+  const _Suggestions({required this.items, required this.onPick});
+
+  final List<(IconData, String)> items;
+  final ValueChanged<String> onPick;
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      height: 44,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        itemCount: items.length,
+        separatorBuilder: (_, _) => const SizedBox(width: 8),
+        itemBuilder: (_, i) {
+          final (icon, text) = items[i];
+          return Material(
+            color: Orbit.spaceHigh,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12), side: BorderSide(color: Orbit.hairline)),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(12),
+              onTap: () => onPick(text),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 14),
+                child: Row(
+                  children: [
+                    Icon(icon, size: 18, color: Orbit.inkSoft),
+                    const SizedBox(width: 8),
+                    Text(text, style: TextStyle(fontSize: 14, color: Orbit.ink)),
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+/// Two voices: you speak in a linen bubble set in sans; Pasiphae answers on the
+/// page itself, in its serif, with no bubble. Its latest answer gets a quiet
+/// action row (copy), the way an answer you might reuse should.
+class _Bubble extends StatelessWidget {
+  const _Bubble({required this.turn, this.last = false});
+
+  final ChatTurn turn;
+  final bool last;
+
+  @override
+  Widget build(BuildContext context) {
+    final mine = turn.role == 'user';
+    final error = turn.role == 'error';
+    final width = MediaQuery.sizeOf(context).width;
+    if (mine) {
+      return Align(
+        alignment: Alignment.centerRight,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxWidth: width * 0.8),
+          child: Container(
+            margin: const EdgeInsets.only(bottom: 18, top: 6),
+            padding: const EdgeInsets.fromLTRB(16, 11, 16, 11),
+            decoration: BoxDecoration(color: Orbit.nebula, borderRadius: BorderRadius.circular(20)),
+            child: SelectableText(turn.text, style: TextStyle(color: Orbit.ink, fontSize: 16, height: 1.45)),
+          ),
+        ),
+      );
+    }
+    if (error) {
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 18),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(padding: const EdgeInsets.only(top: 2), child: Icon(Ic.warning, size: 18, color: Orbit.rose)),
+            const SizedBox(width: 8),
+            Expanded(child: SelectableText(turn.text, style: TextStyle(color: Orbit.rose, fontSize: 15, height: 1.45))),
+          ],
+        ),
+      );
+    }
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 18, left: 2),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SelectableText(turn.text, style: Orbit.voice),
+          if (last)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Row(
+                children: [
+                  Crescent(size: 18),
+                  const SizedBox(width: 4),
+                  IconCircle(
+                    icon: Ic.copy,
+                    size: 36,
+                    color: Orbit.inkSoft,
+                    tooltip: 'Copy',
+                    onTap: () {
+                      Clipboard.setData(ClipboardData(text: turn.text));
+                      ScaffoldMessenger.maybeOf(context)?.showSnackBar(const SnackBar(content: Text('Copied')));
+                    },
+                  ),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+/// While it works: the crescent boils, and the current step reads in the serif.
 class _Working extends StatelessWidget {
   const _Working({required this.step, required this.steps});
 
@@ -473,20 +581,31 @@ class _Working extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.only(top: 2, bottom: 10),
-      child: Row(
-        children: [
-          const SizedBox(width: 26, height: 26, child: PresenceOrb(state: OrbState.acting, size: 26)),
-          const SizedBox(width: 10),
-          Expanded(
-            child: AnimatedSwitcher(
-              duration: const Duration(milliseconds: 220),
-              child: Text(step, key: ValueKey(step), style: const TextStyle(color: Orbit.inkSoft, fontSize: 14)),
+    return Semantics(
+      liveRegion: true,
+      child: Padding(
+        padding: const EdgeInsets.only(top: 2, bottom: 14),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const SizedBox(width: 30, height: 30, child: PresenceOrb(state: OrbState.acting, size: 30)),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 220),
+                  child: Text(step, key: ValueKey(step), style: Orbit.voice.copyWith(fontSize: 16, color: Orbit.inkSoft, fontStyle: FontStyle.italic)),
+                ),
+              ),
             ),
-          ),
-          if (steps > 1) Text('$steps steps', style: const TextStyle(fontFamily: Orbit.mono, fontSize: 11, color: Orbit.inkFaint)),
-        ],
+            if (steps > 1)
+              Padding(
+                padding: const EdgeInsets.only(top: 7, left: 8),
+                child: Text('$steps steps', style: TextStyle(fontFamily: Orbit.mono, fontSize: 11, color: Orbit.inkFaint)),
+              ),
+          ],
+        ),
       ),
     );
   }
@@ -503,20 +622,9 @@ class _Notice extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final t = Theme.of(context).textTheme;
     return ListView(
-      padding: const EdgeInsets.fromLTRB(28, 60, 28, 120),
-      children: [
-        Icon(icon, size: 54, color: Orbit.violet),
-        const SizedBox(height: 16),
-        Text(title, style: t.headlineSmall, textAlign: TextAlign.center),
-        const SizedBox(height: 10),
-        Text(body, style: t.bodyLarge, textAlign: TextAlign.center),
-        if (action != null) ...[
-          const SizedBox(height: 24),
-          FilledButton(onPressed: onAction, child: Text(action!)),
-        ],
-      ],
+      padding: const EdgeInsets.fromLTRB(16, 40, 16, 40),
+      children: [EmptyNote(title: title, body: body, action: action, onAction: onAction)],
     );
   }
 }

@@ -49,6 +49,19 @@ object TouchWatcher {
         kotlinx.coroutines.delay(300)
     }
 
+    /** Pasiphae's own touches still on their way (sent, not yet reported done). */
+    private val inFlight = java.util.concurrent.atomic.AtomicInteger(0)
+
+    fun begin() { inFlight.incrementAndGet() }
+
+    /** A touch of Pasiphae's finished: ignore its trailing events for a moment more. */
+    fun end() {
+        if (inFlight.decrementAndGet() < 0) inFlight.set(0)
+        ignoreUntil = maxOf(ignoreUntil, SystemClock.uptimeMillis() + AFTER_TOUCH_MS)
+    }
+
+    private const val AFTER_TOUCH_MS = 700L
+
     /** Pasiphae is about to inject a gesture lasting [ms]: that touch isn't you. */
     fun injecting(ms: Long) {
         ignoreUntil = maxOf(ignoreUntil, SystemClock.uptimeMillis() + ms + 300)
@@ -57,11 +70,18 @@ object TouchWatcher {
     /** A moment of grace (after an approval, after showing UI). */
     fun grace(ms: Long) = injecting(ms)
 
+    /** Why it's watching ("act", "hold"): it stops only when nobody needs it. */
+    private val reasons = java.util.Collections.synchronizedSet(HashSet<String>())
+
     @SuppressLint("ClickableViewAccessibility")
-    fun start(svc: PasiphaeService) {
-        touched = false
-        told = false
-        ignoreUntil = SystemClock.uptimeMillis() + 400
+    fun start(svc: PasiphaeService, reason: String = "act") {
+        val first = reasons.isEmpty()
+        reasons += reason
+        if (first) {
+            touched = false
+            told = false
+            ignoreUntil = SystemClock.uptimeMillis() + 400
+        }
         main.post {
             if (view != null) return@post
             val v = View(svc)
@@ -69,9 +89,12 @@ object TouchWatcher {
                 // Touches on Pasiphae's own island (same app, so Android gives us
                 // where they landed) aren't you using the phone.
                 if (e.actionMasked == MotionEvent.ACTION_OUTSIDE &&
-                    !AssistIsland.contains(e.rawX, e.rawY) &&
+                    !AssistIsland.contains(e.rawX, e.rawY) && !TouchShields.contains(e.rawX, e.rawY) &&
+                    inFlight.get() == 0 &&
                     SystemClock.uptimeMillis() > ignoreUntil &&
-                    Core.approvals.list().isEmpty()
+                    Core.approvals.list().isEmpty() &&
+                    // Talking to Pasiphae itself (the bar, the app) isn't taking the phone back.
+                    svc.rootInActiveWindow?.packageName?.toString() != svc.packageName
                 ) {
                     touched = true
                     lastTouch = SystemClock.uptimeMillis()
@@ -94,8 +117,15 @@ object TouchWatcher {
         }
     }
 
-    fun stop() = main.post {
-        val v = view ?: return@post
+    fun stop(reason: String = "act") {
+        reasons -= reason
+        if (reasons.isNotEmpty()) return
+        main.post { remove() }
+    }
+
+    private fun remove() {
+        if (reasons.isNotEmpty()) return
+        val v = view ?: return
         view = null
         try { v.context.getSystemService(WindowManager::class.java).removeView(v) } catch (_: Exception) {}
     }

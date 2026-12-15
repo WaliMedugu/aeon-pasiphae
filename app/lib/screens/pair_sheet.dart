@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 
 import '../core_api.dart';
 import '../ui/icons.dart';
+import '../ui/theme.dart';
+import '../ui/widgets.dart';
 
 /// Pair with a relay. Pre-filled from a pasiphae://pair link, but always
 /// confirmed by you: it shows exactly which relay will get control.
@@ -63,45 +65,49 @@ class _PairSheetState extends State<_PairSheet> {
 
   @override
   Widget build(BuildContext context) {
+    final t = Theme.of(context).textTheme;
     final fromLink = widget.initial != null;
     final host = Uri.tryParse(_url.text)?.host ?? '';
     return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
+      padding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text('Pair with your relay', style: Theme.of(context).textTheme.titleLarge),
-          const SizedBox(height: 8),
+          Semantics(header: true, child: Text('Pair with your relay', style: t.headlineSmall)),
+          const SizedBox(height: 12),
           if (fromLink)
-            Container(
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                color: const Color(0x1FFFB547),
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(color: const Color(0x66FFB547)),
-              ),
+            GlassCard(
+              tint: Orbit.amber,
+              padding: const EdgeInsets.all(16),
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Icon(Ic.moon, color: Color(0xFFFFB547)),
+                  Icon(Ic.warning, color: Orbit.amber),
                   const SizedBox(width: 12),
                   Expanded(
                     child: Text(
                       'A link wants to pair this phone with $host. Only continue if you set up that relay yourself: '
                       'whoever runs it can ask to control your phone.',
-                      style: Theme.of(context).textTheme.bodyMedium,
+                      style: t.bodyMedium?.copyWith(color: Orbit.ink),
                     ),
                   ),
                 ],
               ),
             )
           else
-            Text('Paste the relay address and pairing token printed by `npm run setup`.', style: Theme.of(context).textTheme.bodyMedium),
-          const SizedBox(height: 16),
+            Text.rich(
+              TextSpan(children: [
+                const TextSpan(text: 'Paste the relay address and pairing token that '),
+                TextSpan(text: 'npm run setup', style: TextStyle(fontFamily: Orbit.mono, fontSize: 13.5, color: Orbit.ink)),
+                const TextSpan(text: ' printed.'),
+              ]),
+              style: t.bodyMedium,
+            ),
+          const SizedBox(height: 20),
           TextField(
             controller: _url,
-            style: const TextStyle(color: Color(0xFFF3F0FF)),
+            style: TextStyle(color: Orbit.ink),
             decoration: const InputDecoration(labelText: 'Relay address', hintText: 'https://pasiphae-relay.you.workers.dev'),
             keyboardType: TextInputType.url,
             autocorrect: false,
@@ -110,16 +116,17 @@ class _PairSheetState extends State<_PairSheet> {
           const SizedBox(height: 12),
           TextField(
             controller: _token,
-            style: const TextStyle(color: Color(0xFFF3F0FF)),
+            style: TextStyle(color: Orbit.ink),
             decoration: const InputDecoration(labelText: 'Pairing token'),
             autocorrect: false,
             obscureText: fromLink,
+            onChanged: (_) => setState(() {}),
           ),
           if (_error != null) ...[
             const SizedBox(height: 12),
-            Text(_error!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
+            Semantics(liveRegion: true, child: Text(_error!, style: t.bodyMedium?.copyWith(color: Orbit.rose))),
           ],
-          const SizedBox(height: 20),
+          const SizedBox(height: 24),
           FilledButton(
             onPressed: _busy || _url.text.trim().isEmpty || _token.text.trim().isEmpty ? null : _pair,
             child: _busy

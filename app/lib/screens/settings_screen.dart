@@ -52,7 +52,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           controller: controller,
           autofocus: true,
           maxLines: 3,
-          style: const TextStyle(color: Orbit.ink),
+          style: TextStyle(color: Orbit.ink),
           decoration: InputDecoration(
             hintText: scope == 'me' ? 'e.g. I write short, lowercase, no full stops. I sign off with "W".' : 'e.g. Search is the magnifier at top right.',
           ),
@@ -77,7 +77,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         content: const Text('Claude won’t reach this phone through the relay until you pair again. This phone’s key is deleted.'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
-          TextButton(onPressed: () => Navigator.pop(c, true), child: const Text('Unpair', style: TextStyle(color: Orbit.rose))),
+          TextButton(onPressed: () => Navigator.pop(c, true), child: Text('Unpair', style: TextStyle(color: Orbit.rose))),
         ],
       ),
     );
@@ -93,73 +93,63 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final me = _memory?['me'] ?? const <String>[];
     final appNotes = (_memory?.entries.where((e) => e.key != 'me').toList() ?? [])..sort((a, b) => a.key.compareTo(b.key));
     final online = s?.relayState == RelayState.online;
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(20, 8, 20, 120),
+    const rowPad = EdgeInsets.fromLTRB(16, 4, 10, 4);
+    return SubPage(
+      title: 'Settings',
       children: [
-        ScreenTitle(
-          'Settings',
-          leading: Navigator.of(context).canPop() ? IconCircle(icon: Ic.back, tooltip: 'Back', onTap: () => Navigator.of(context).pop()) : null,
+        // ── appearance ──
+        const SectionLabel('Appearance'),
+        Segmented<Appearance>(
+          value: Looks.instance.mode,
+          options: const [
+            (Appearance.system, 'System', Ic.phone),
+            (Appearance.light, 'Light', Ic.sun),
+            (Appearance.dark, 'Dark', Ic.moon),
+          ],
+          onChanged: Looks.instance.set,
         ),
 
-        // ── relay ──
+        // ── voice ──
         if (Account.instance.hosted && Account.instance.config?.voice == true) ...[
           const SectionLabel('Voice'),
           GlassCard(
-            padding: const EdgeInsets.fromLTRB(16, 6, 12, 6),
-            child: OrbitRow(
-              icon: Ic.volume,
-              title: 'Pasiphae’s voice',
-              subtitle: '${_cap(Account.instance.voiceName)} · used when you speak to it',
-              trailing: const Icon(Ic.chevron, size: 18, color: Orbit.inkFaint),
-              onTap: () async {
-                await showModalBottomSheet<void>(context: context, isScrollControlled: true, showDragHandle: true, builder: (_) => const VoicePicker());
-                if (mounted) setState(() {});
-              },
-            ),
-          ),
-          if (_wakeWordReady) ...[
-            const SizedBox(height: 10),
-            GlassCard(
-              padding: const EdgeInsets.fromLTRB(16, 6, 12, 6),
-              child: OrbitRow(
-                icon: Ic.mic,
-                title: '“Hey Pasiphae”',
-                subtitle: 'Say it to open the glass bar. Listens on this phone only: while you’re using it, and all the time on the charger. Rests with the screen off on battery.',
-                trailing: Switch(
-                  value: s?.wakeWord == true,
-                  onChanged: (on) async {
-                    if (on && !await Voice.instance.init()) return; // needs the microphone
-                    await widget.api.setWakeWord(on);
-                    widget.onChanged();
+            padding: rowPad,
+            child: Column(
+              children: [
+                OrbitRow(
+                  icon: Ic.volume,
+                  title: 'Pasiphae’s voice',
+                  subtitle: '${_cap(Account.instance.voiceName)}. Used when you speak to it.',
+                  onTap: () async {
+                    await showModalBottomSheet<void>(context: context, isScrollControlled: true, showDragHandle: true, builder: (_) => const VoicePicker());
+                    if (mounted) setState(() {});
                   },
                 ),
-              ),
-            ),
-          ],
-          const SizedBox(height: 10),
-          GlassCard(
-            padding: const EdgeInsets.fromLTRB(16, 12, 12, 12),
-            child: Row(
-              children: [
-                const Expanded(child: Text('Speaking speed', style: TextStyle(color: Orbit.ink, fontSize: 15.5, fontWeight: FontWeight.w500))),
-                for (final r in const [1.0, 1.1, 1.2])
-                  Padding(
-                    padding: const EdgeInsets.only(left: 6),
-                    child: ChoiceChip(
-                      label: Text(r == 1.0 ? '1×' : '$r×'),
-                      selected: (Account.instance.speechRate - r).abs() < 0.01,
-                      onSelected: (_) => setState(() => Account.instance.speechRate = r),
+                if (_wakeWordReady)
+                  OrbitRow(
+                    icon: Ic.mic,
+                    title: '“Hey Pasiphae”',
+                    subtitle: 'Say it to open the assistant bar. Listens on this phone only: while you’re using it, and all the time on the charger. Rests with the screen off on battery.',
+                    trailing: Switch(
+                      value: s?.wakeWord == true,
+                      onChanged: (on) async {
+                        if (on && !await Voice.instance.init()) return; // needs the microphone
+                        await widget.api.setWakeWord(on);
+                        widget.onChanged();
+                      },
                     ),
                   ),
+                _SpeedRow(onChanged: () => setState(() {})),
+                _StepsRow(onChanged: () => setState(() {})),
               ],
             ),
           ),
-          const SizedBox(height: 10),
-          _StepsCard(onChanged: () => setState(() {})),
         ],
+
+        // ── connection ──
         SectionLabel(Account.instance.hosted ? 'Connection' : 'Relay'),
         GlassCard(
-          padding: const EdgeInsets.fromLTRB(16, 6, 12, 6),
+          padding: rowPad,
           child: Column(
             children: [
               OrbitRow(
@@ -173,30 +163,35 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   _ => 'Pair to use Pasiphae from Claude anywhere',
                 },
               ),
-              const Divider(),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.end,
-                children: [
-                  if (s?.paired == true) TextButton(onPressed: _unpair, child: const Text('Unpair', style: TextStyle(color: Orbit.rose))),
-                  TextButton(
-                    onPressed: () async {
-                      await showPairSheet(context, widget.api);
-                      widget.onChanged();
-                    },
-                    child: Text(s?.paired == true ? 'Pair again' : 'Pair'),
-                  ),
-                ],
+              OrbitRow(
+                icon: Ic.link,
+                title: s?.paired == true ? 'Pair again' : 'Pair',
+                onTap: () async {
+                  await showPairSheet(context, widget.api);
+                  widget.onChanged();
+                },
               ),
+              if (s?.paired == true)
+                OrbitRow(
+                  icon: Ic.blocked,
+                  iconColor: Orbit.rose,
+                  title: 'Unpair',
+                  trailing: const SizedBox.shrink(),
+                  onTap: _unpair,
+                ),
             ],
           ),
         ),
 
         // ── connected Claude apps ──
-        SectionLabel('Connected Claude apps', trailing: GestureDetector(onTap: online ? _loadGrants : null, child: Icon(Ic.refresh, size: 18, color: online ? Orbit.violet : Orbit.inkFaint))),
+        SectionLabel(
+          'Connected Claude apps',
+          trailing: IconCircle(icon: Ic.refresh, size: 40, tooltip: 'Refresh', color: online ? Orbit.ink : Orbit.inkFaint, onTap: online ? _loadGrants : null),
+        ),
         GlassCard(
-          padding: const EdgeInsets.fromLTRB(16, 6, 12, 6),
+          padding: rowPad,
           child: !online
-              ? const OrbitRow(icon: Ic.blocked, iconColor: Orbit.inkFaint, title: 'Connect to your relay to see them')
+              ? OrbitRow(icon: Ic.blocked, iconColor: Orbit.inkFaint, title: 'Connect to your relay to see them')
               : FutureBuilder<List<Grant>>(
                   future: _grants,
                   builder: (context, snap) {
@@ -206,12 +201,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     if (snap.hasError) return OrbitRow(icon: Ic.warning, iconColor: Orbit.rose, title: 'Couldn’t load', subtitle: '${snap.error}');
                     final list = snap.data ?? const [];
                     if (list.isEmpty) {
-                      return const OrbitRow(icon: Ic.key, title: 'None yet', subtitle: 'Add Pasiphae as a connector in Claude; you’ll approve it here.');
+                      return const OrbitRow(icon: Ic.key, title: 'None yet', subtitle: 'Add Pasiphae as a connector in Claude. You’ll approve it here.');
                     }
                     return Column(
                       children: [
-                        for (final (i, g) in list.indexed) ...[
-                          if (i > 0) const Divider(),
+                        for (final g in list)
                           OrbitRow(
                             icon: Ic.key,
                             iconColor: Orbit.mint,
@@ -222,10 +216,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                 await widget.api.revokeGrant(g.id);
                                 _loadGrants();
                               },
-                              child: const Text('Revoke', style: TextStyle(color: Orbit.rose)),
+                              child: Text('Revoke', style: TextStyle(color: Orbit.rose)),
                             ),
                           ),
-                        ],
                       ],
                     );
                   },
@@ -233,7 +226,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ),
 
         // ── memory ──
-        SectionLabel('About you', trailing: GestureDetector(onTap: () => _addNote('me'), child: const Icon(Ic.add, size: 20, color: Orbit.violet))),
+        SectionLabel('About you', trailing: IconCircle(icon: Ic.add, size: 40, tooltip: 'Add a note about you', onTap: () => _addNote('me'))),
         _Notes(
           scope: 'me',
           notes: me,
@@ -246,7 +239,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           for (final e in appNotes) ...[
             Padding(
               padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
-              child: Text(e.key, style: const TextStyle(fontFamily: Orbit.mono, fontSize: 12, color: Orbit.inkSoft)),
+              child: Text(e.key, style: TextStyle(fontFamily: Orbit.mono, fontSize: 12, color: Orbit.inkSoft)),
             ),
             _Notes(scope: e.key, notes: e.value, empty: '', api: widget.api, onChanged: _loadMemory),
             const SizedBox(height: 12),
@@ -256,7 +249,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         // ── advanced ──
         const SectionLabel('Advanced'),
         GlassCard(
-          padding: const EdgeInsets.fromLTRB(16, 6, 8, 6),
+          padding: rowPad,
           child: OrbitRow(
             icon: Ic.usb,
             title: 'USB control',
@@ -270,10 +263,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
           ),
         ),
-        const SizedBox(height: 24),
+        const SizedBox(height: 28),
         if (s != null)
           Center(
-            child: Text('${s.device} · Android ${s.android}', style: const TextStyle(fontFamily: Orbit.mono, fontSize: 11, color: Orbit.inkFaint)),
+            child: Text('${s.device} · Android ${s.android}', style: TextStyle(fontFamily: Orbit.mono, fontSize: 11, color: Orbit.inkFaint)),
           ),
       ],
     );
@@ -292,18 +285,17 @@ class _Notes extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return GlassCard(
-      padding: const EdgeInsets.fromLTRB(16, 6, 8, 6),
+      padding: const EdgeInsets.fromLTRB(16, 4, 6, 4),
       child: notes.isEmpty
           ? OrbitRow(icon: Ic.note, title: 'Nothing yet', subtitle: empty)
           : Column(
               children: [
-                for (final (i, n) in notes.indexed) ...[
-                  if (i > 0) const Divider(),
+                for (final (i, n) in notes.indexed)
                   OrbitRow(
                     dense: true,
                     title: n,
                     trailing: IconButton(
-                      icon: const Icon(Ic.close, size: 18, color: Orbit.inkFaint),
+                      icon: Icon(Ic.close, size: 18, color: Orbit.inkFaint),
                       tooltip: 'Remove',
                       onPressed: () async {
                         await api.memoryRemove(scope, i);
@@ -311,7 +303,6 @@ class _Notes extends StatelessWidget {
                       },
                     ),
                   ),
-                ],
               ],
             ),
     );
@@ -363,7 +354,7 @@ class _VoicePickerState extends State<VoicePicker> {
         children: [
           Padding(
             padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
-            child: Text('Choose a voice', style: Theme.of(context).textTheme.titleLarge),
+            child: Semantics(header: true, child: Text('Choose a voice', style: Theme.of(context).textTheme.headlineSmall)),
           ),
           Expanded(
             child: ListView(
@@ -392,42 +383,93 @@ class _VoicePickerState extends State<VoicePicker> {
   }
 }
 
+/// Speaking speed for Pasiphae's voice: three steps, side by side.
+class _SpeedRow extends StatelessWidget {
+  const _SpeedRow({required this.onChanged});
+  final VoidCallback onChanged;
+
+  static const _rates = [1.0, 1.1, 1.2, 1.35];
+
+  @override
+  Widget build(BuildContext context) {
+    final now = Account.instance.speechRate;
+    final selected = _rates.firstWhere((r) => (now - r).abs() < 0.01, orElse: () => -1);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(2, 10, 4, 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Ic.waveform, size: 22, color: Orbit.inkSoft),
+              const SizedBox(width: 14),
+              Text('Speaking speed', style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w400)),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Padding(
+            padding: const EdgeInsets.only(left: 36),
+            child: Segmented<double>(
+              value: selected,
+              options: [for (final r in _rates) (r, r == 1.0 ? '1×' : '$r×', null)],
+              onChanged: (r) {
+                Account.instance.speechRate = r;
+                onChanged();
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 /// How many rounds of actions the assistant may take for one request before it
 /// checks back ("Say continue to carry on"). Higher = longer jobs, more usage.
-class _StepsCard extends StatelessWidget {
-  const _StepsCard({required this.onChanged});
+class _StepsRow extends StatelessWidget {
+  const _StepsRow({required this.onChanged});
   final VoidCallback onChanged;
 
   static const _stops = [10, 25, 50, 100, 200, 500];
 
   @override
   Widget build(BuildContext context) {
+    final t = Theme.of(context).textTheme;
     final now = Account.instance.maxSteps;
     var i = _stops.indexWhere((s) => s >= now);
     if (i < 0) i = _stops.length - 1;
-    return GlassCard(
-      padding: const EdgeInsets.fromLTRB(16, 12, 12, 4),
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(2, 10, 4, 0),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
-              const Expanded(child: Text('Steps per task', style: TextStyle(color: Orbit.ink, fontSize: 15.5, fontWeight: FontWeight.w500))),
-              Text('${_stops[i]}${_stops[i] == Account.defaultMaxSteps ? ' (default)' : ''}', style: const TextStyle(color: Orbit.inkSoft, fontSize: 14)),
+              Icon(Ic.route, size: 22, color: Orbit.inkSoft),
+              const SizedBox(width: 14),
+              Expanded(child: Text('Steps per task', style: t.titleMedium?.copyWith(fontWeight: FontWeight.w400))),
+              Text('${_stops[i]}${_stops[i] == Account.defaultMaxSteps ? ' (default)' : ''}', style: TextStyle(fontFamily: Orbit.mono, color: Orbit.inkSoft, fontSize: 13.5)),
             ],
           ),
-          const SizedBox(height: 2),
-          const Text('How far she goes on one request before checking back. Big jobs like finding clients need more.', style: TextStyle(color: Orbit.inkSoft, fontSize: 12.5)),
-          Slider(
-            value: i.toDouble(),
-            min: 0,
-            max: (_stops.length - 1).toDouble(),
-            divisions: _stops.length - 1,
-            label: '${_stops[i]}',
-            onChanged: (v) {
-              Account.instance.maxSteps = _stops[v.round()];
-              onChanged();
-            },
+          Padding(
+            padding: const EdgeInsets.only(left: 36, top: 3),
+            child: Text('How far she goes on one request before checking back. Big jobs like finding clients need more.', style: t.bodySmall?.copyWith(color: Orbit.inkSoft, fontSize: 13.5)),
+          ),
+          Padding(
+            padding: const EdgeInsets.only(left: 20),
+            child: Slider(
+              value: i.toDouble(),
+              min: 0,
+              max: (_stops.length - 1).toDouble(),
+              divisions: _stops.length - 1,
+              label: '${_stops[i]}',
+              activeColor: Orbit.ink,
+              inactiveColor: Orbit.glassHigh,
+              onChanged: (v) {
+                Account.instance.maxSteps = _stops[v.round()];
+                onChanged();
+              },
+            ),
           ),
         ],
       ),

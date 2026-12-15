@@ -4,7 +4,6 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
-import 'package:flutter/services.dart';
 import 'package:record/record.dart';
 import 'package:speech_to_text/speech_recognition_result.dart';
 import 'package:speech_to_text/speech_to_text.dart';
@@ -21,10 +20,10 @@ import 'engine.dart';
 class Voice {
   Voice._() {
     // A call coming in (or another app taking the audio) ends the take at once.
-    const MethodChannel('pasiphae/core').setMethodCallHandler((call) async {
+    CoreEvents.on('audioFocusLost', (_) async {
       // Only a real call ends the take: other apps (and the recorder itself)
       // nudge audio focus all the time.
-      if (call.method == 'audioFocusLost' && _onInterrupted != null) {
+      if (_onInterrupted != null) {
         var inCall = false;
         try {
           inCall = (await _core.audioState()).inCall;
@@ -143,46 +142,19 @@ class _CloudVoice implements _Engine {
     void Function(double level)? onLevel,
     void Function()? onDone,
   }) async {
-    final token = await Account.instance.accessToken();
-    if (token == null) return false;
-    final url = '${Account.instance.relay.replaceFirst('https://', 'wss://').replaceFirst('http://', 'ws://')}/voice';
-    try {
-      _ws = await WebSocket.connect(url, headers: {'Authorization': 'Bearer $token'}).timeout(const Duration(seconds: 6));
-    } catch (_) {
-      return false;
-    }
+    // The microphone opens first, at once, and the server connects meanwhile:
+    // what you say in that first second is kept and sent the moment it's ready,
+    // so you can start talking the instant the bar appears.
     _onDone = onDone;
     _listening = true;
-    // For tuning only: while %APPDATA%\Pasiphae\voice_debug exists, the audio sent
-    // to the recogniser is also kept in voice_last.pcm (this computer only).
-    if (Platform.isWindows) {
-      final dir = '${Platform.environment['APPDATA']}\\Pasiphae';
-      if (File('$dir\\voice_debug').existsSync()) _debug = File('$dir\\voice_last.pcm').openWrite();
-    }
-
-    _in = _ws!.listen(
-      (msg) {
-        if (msg is! String) return;
-        final Map<String, dynamic> j;
-        try {
-          j = jsonDecode(msg) as Map<String, dynamic>;
-        } catch (_) {
-          return;
-        }
-        if (j['type'] != 'TurnInfo') return;
-        final text = '${j['transcript'] ?? ''}'.trim();
-        if (j['event'] == 'EndOfTurn') {
-          onText(text, true);
-          _end();
-        } else if (text.isNotEmpty) {
-          onText(text, false);
-        }
-      },
-      onDone: _end,
-      onError: (_) => _end(),
-      cancelOnError: true,
-    );
-
+    _stopAsked = false;
+    _banked = '';
+    _forcing = false;
+    _grace?.cancel();
+    final early = <Uint8List>[]; // frames heard before the socket is up
+    var live = false;
+    final pending = BytesBuilder(copy: false);
+    final pc = Platform.isWindows ? _PcMic() : null;
     try {
       final stream = await _rec.startStream(const RecordConfig(
         encoder: AudioEncoder.pcm16bits,
@@ -195,8 +167,6 @@ class _CloudVoice implements _Engine {
         // the two fight and cut the mic off the moment it opened.
         audioInterruption: AudioInterruptionMode.none,
       ));
-      final pending = BytesBuilder(copy: false);
-      final pc = Platform.isWindows ? _PcMic() : null;
       _mic = stream.listen((raw) {
         // A PC microphone is often quiet, far away, or not really 16 kHz: even it out first.
         final chunk = pc?.process(raw) ?? raw;
@@ -206,16 +176,113 @@ class _CloudVoice implements _Engine {
         final all = pending.takeBytes();
         var i = 0;
         for (; i + _frame <= all.length; i += _frame) {
-          _send(Uint8List.sublistView(all, i, i + _frame));
+          final frame = Uint8List.sublistView(all, i, i + _frame);
+          if (live) {
+            _send(frame);
+          } else if (early.length < _maxEarlyFrames) {
+            early.add(Uint8List.fromList(frame));
+          }
         }
         if (i < all.length) pending.add(Uint8List.sublistView(all, i));
       });
     } catch (_) {
-      _end();
-      return true; // we did start; _end reported done
+      _listening = false;
+      _onDone = null;
+      return false;
     }
+
+    final token = await Account.instance.accessToken();
+    final url = '${Account.instance.relay.replaceFirst('https://', 'wss://').replaceFirst('http://', 'ws://')}/voice';
+    WebSocket? ws;
+    if (token != null) {
+      try {
+        ws = await WebSocket.connect(url, headers: {'Authorization': 'Bearer $token'}).timeout(const Duration(seconds: 6));
+      } catch (_) {}
+    }
+    if (!_listening) {
+      // You stopped or cancelled while it was connecting.
+      try {
+        ws?.close();
+      } catch (_) {}
+      return true;
+    }
+    if (ws == null) {
+      // Server unreachable: let go of the mic so the phone's recognizer can take over.
+      await _mic?.cancel();
+      _mic = null;
+      await _rec.stop();
+      _listening = false;
+      _onDone = null;
+      return false;
+    }
+    _ws = ws;
+    // For tuning only: while %APPDATA%\Pasiphae\voice_debug exists, the audio sent
+    // to the recogniser is also kept in voice_last.pcm (this computer only).
+    if (Platform.isWindows) {
+      final dir = '${Platform.environment['APPDATA']}\\Pasiphae';
+      if (File('$dir\\voice_debug').existsSync()) _debug = File('$dir\\voice_last.pcm').openWrite();
+    }
+
+    _in = ws.listen(
+      (msg) {
+        if (msg is! String) return;
+        final Map<String, dynamic> j;
+        try {
+          j = jsonDecode(msg) as Map<String, dynamic>;
+        } catch (_) {
+          return;
+        }
+        if (j['type'] != 'TurnInfo') return;
+        final text = '${j['transcript'] ?? ''}'.trim();
+        final all = [_banked, text].where((s) => s.isNotEmpty).join(' ');
+        if (j['event'] == 'EndOfTurn') {
+          // You tapped done: finish now. Otherwise this may only be a pause for
+          // thought: keep listening a moment, and carry on if you do.
+          if (_forcing) {
+            onText(all, true);
+            _end();
+            return;
+          }
+          _banked = all;
+          onText(all, false);
+          _grace?.cancel();
+          _grace = Timer(_pauseGrace, () {
+            onText(_banked, true);
+            _end();
+          });
+        } else if (text.isNotEmpty) {
+          _grace?.cancel(); // you kept talking: it's the same thought
+          onText(all, false);
+        }
+      },
+      onDone: _end,
+      onError: (_) => _end(),
+      cancelOnError: true,
+    );
+    // What you said while it connected goes first, then everything live.
+    for (final f in early) {
+      _send(f);
+    }
+    early.clear();
+    live = true;
+    if (_stopAsked) _forceEndNow();
     return true;
   }
+
+  /// Up to ~10 s of speech kept while the server connects.
+  static const _maxEarlyFrames = 125;
+
+  /// "Done" tapped before the server was ready: end the turn as soon as it is.
+  bool _stopAsked = false;
+
+  /// What was said before a pause (Flux starts a new turn after each one).
+  String _banked = '';
+  Timer? _grace;
+  bool _forcing = false;
+
+  /// After Flux hears the end of a thought, how long it waits for more before
+  /// sending: long enough for a breath or "um", short enough not to feel slow.
+  static const _pauseGrace = Duration(milliseconds: 1400);
 
   void _send(Uint8List frame) {
     _debug?.add(frame);
@@ -230,9 +297,27 @@ class _CloudVoice implements _Engine {
     if (!_listening) return;
     await _mic?.cancel();
     _mic = null;
+    // Still connecting: what was heard so far goes out first, then the turn ends.
+    if (_ws == null) {
+      _stopAsked = true;
+      return;
+    }
+    _forceEndNow();
+  }
+
+  void _forceEndNow() {
+    _stopAsked = false;
+    _forcing = true;
+    // Already past a pause with nothing new: what was said is the answer.
+    if (_grace?.isActive ?? false) {
+      _grace?.cancel();
+      _end();
+      return;
+    }
     try {
       _ws?.add(jsonEncode({'type': 'ForceEndTurn'}));
     } catch (_) {}
+    _forceEnd?.cancel();
     _forceEnd = Timer(const Duration(milliseconds: 1500), _end);
   }
 
@@ -245,6 +330,7 @@ class _CloudVoice implements _Engine {
   void _end() {
     if (!_listening) return;
     _listening = false;
+    _grace?.cancel();
     _debug?.close();
     _debug = null;
     _forceEnd?.cancel();

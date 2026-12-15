@@ -20,6 +20,8 @@ const QUICK = /^(please\s+)?(open|launch|start|go (back|home)|back|home|scroll (
 const WEIGHTY = /\b(send|message|text|reply|post|email|call|pay|buy|order|delete|remove|share|book|transfer)\b/;
 // Open-ended goals: the assistant has to research, decide and work through a list.
 const OPEN_ENDED = /\b(find (me )?(new |some )?(clients|leads|customers|businesses|people)|follow up|outreach|research|compare|every(one| one)?|each of|all (of )?(my|the|these|those))\b/;
+// Drawing and art: it has to design the picture (SVG curves) before a stroke, so it gets more thought.
+const ARTISTIC = /\b(draw|drawing|sketch|paint|doodle|illustrate|art|artistic|portrait)\b/;
 // Words that join one part of a request to the next.
 const JOINS = /\b(and then|after that|then|and also|and|also|plus)\b|[;,]/g;
 const PICKING_UP = /^(continue|carry on|go on|keep going|resume|again|retry|try again)\b/;
@@ -37,7 +39,7 @@ export function classify(message: string, followUp: boolean): Size {
   const words = m.split(/\s+/).filter(Boolean).length;
   const parts = (m.match(JOINS)?.length ?? 0) + 1;
   const bothDevices = /\b(pc|computer|laptop|desktop)\b/.test(m) && /\bphone\b/.test(m);
-  if (OPEN_ENDED.test(m) || bothDevices || parts >= 3 || words > 45) return "big";
+  if (OPEN_ENDED.test(m) || ARTISTIC.test(m) || bothDevices || parts >= 3 || words > 45) return "big";
   // An answer to its question, or "continue": short words, but part of a larger job.
   if (followUp || PICKING_UP.test(m)) return "normal";
   if (words <= 6 && parts === 1 && QUICK.test(m) && !WEIGHTY.test(m)) return "quick";
